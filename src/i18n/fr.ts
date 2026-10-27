@@ -1129,7 +1129,8 @@ export const fr: Dict = {
 		intro:
 			"Le plan de l’atelier et l’emplacement de chaque article. Cherchez un article ou une case pour le trouver sur le plan.",
 		plan: "Plan de l’atelier",
-		planHint: "1 carreau = {size} m. Le bord épais d’une unité est sa face d’accès, d’où l’on prend les articles.",
+		planHint:
+			"Une case de la grille = {size} m. Le bord épais d’une unité est sa face d’accès, d’où l’on prend les articles.",
 		planSettings: "Réglages du plan",
 		planSettingsIntro: "La taille d’un carreau du plan et, si vous le souhaitez, la zone principale de l’atelier.",
 		squareCm: "Taille d’un carreau (cm)",

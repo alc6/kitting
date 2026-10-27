@@ -41,6 +41,11 @@ export function gridStep(squareCm: number): number {
 	return min;
 }
 
+/** The distance between the lines of a plan shown for reading, in cm: the metres, or every second line (see `PlanGrid`). */
+export function readingGridCm(squareCm: number): number {
+	return 100 % squareCm === 0 ? 100 : 2 * gridStep(squareCm) * squareCm;
+}
+
 export const KIND_ICONS: Record<StorageKind, IconNode> = {
 	rack: icons.rows3,
 	cabinet: icons.archive,
@@ -321,7 +326,8 @@ function PlanGrid(props: { size: { width: number; depth: number }; squareCm: num
 	const W = px(size.width);
 	const H = px(size.depth);
 	const step = gridStep(squareCm);
-	const metre = (i: number) => (100 % squareCm === 0 ? (i * squareCm) % 100 === 0 : (i / step) % 2 === 0);
+	const reading = readingGridCm(squareCm);
+	const metre = (i: number) => (i * squareCm) % reading === 0;
 	const minor = [];
 	const major = [];
 	for (let i = step; i < size.width; i += step) {

@@ -1100,7 +1100,7 @@ export const en = {
 		title: "Locations",
 		intro: "The workshop plan and where each part is kept. Search a part or a bin to find it on the plan.",
 		plan: "Workshop plan",
-		planHint: "1 square = {size} m. The thick edge of a unit is its front, where parts are taken from.",
+		planHint: "One grid cell = {size} m. The thick edge of a unit is its front, where parts are taken from.",
 		planSettings: "Plan settings",
 		planSettingsIntro: "The size of a square of the plan and, if you want, the main area of the workshop.",
 		squareCm: "Size of a square (cm)",
