@@ -1795,3 +1795,66 @@ way out was a stock adjustment, which says nothing of the customer and keeps no 
     a quantity, or serials. The form's "Add a line" button posts the form to itself (`formnovalidate`, `data-no-confirm`
     in `app.js` skips the form's confirmation) so it works without JavaScript.
 
+
+## Components chosen per build
+
+A workshop sells a bookcase with five shelves, each of one of three types, in the order the customer asks for. A recipe
+named one part per line, so every layout had to be its own assembly variant: 243 possible layouts for one product, a
+variant created (copy, new lines, activate) before each build of a new one, and one Margins row per layout at the same
+price. Part options (D183–D193) do not fit: a value never changes which part a line takes or how many, and a build
+holds one value per component. D219–D225 let a recipe line list **alternatives**, the parts that may take its
+component's place, and let each build say which part goes in each position.
+
+- **D219. A line lists alternatives; its component stays the standard one.** `assembly_lines.alternative_part_ids`
+  (nullable text: part ids, comma-separated, in the order shown; migration 0016, a column added). The line's component
+  is what every reading without a build takes: the cost roll-up, the tree, the explosion below a build that chose
+  nothing. So a line with alternatives changes nothing until a build chooses, and a recipe keeps one planned cost.
+  A text list on the line, like `chosen_option_ids` (D186), rather than a child table: the alternatives are copied,
+  replaced, imported, backed up and undone with their line, in one row, with no line ids to map when a revision is
+  copied. What a foreign key would guard is checked by the app: a part named as an alternative cannot be deleted
+  (`in_use`), and an id that names no part is dropped when the graph is loaded (an undo that deletes a part cannot
+  break a recipe). Where-used and the cycle checks read the alternatives too (`json_each` over the list), since a
+  build may take them.
+  - **Which lines.** A whole quantity from 1 to 24 (`MAX_SLOTS`): each unit of the line is a position that takes one
+    part. A fractional line (filament by weight) cannot have alternatives; changing the quantity of a line that has
+    some to such a value is refused (`alternatives_whole_qty`). Substituting a material by quantity stays in "After
+    v1".
+  - **Which parts.** Those a line accepts (known, not archived, no cycle under the parent), in the component's unit,
+    not the component itself, each once. Their options follow the build by name (D185); the line's own option rules
+    (D186) apply to its component only.
+- **D220. A build chooses a part per position, stored per component.** `build_component_choices` (build, the line's
+  component part, `chosen_part_ids`: one part id per position, in order; tracked, `builds.plan`; migration 0016), one
+  row per component whose lines have alternatives, wherever it sits in the structure (through kits and the
+  sub-assemblies the build may make). Keyed by component part, like the options chosen per build (D187): line ids
+  change when lines are replaced or a sub-assembly gets a new revision, and one choice per component per build is what
+  the shop floor makes. Two lines of the same component therefore share the choice, position by position. The order is
+  kept and means what the workshop says it means (the line's note: "top to bottom"); the stock only needs the count.
+  The new build form, Record a finished build and the edit card of an open build show one select per position
+  (`slot:<partId>:<n>`), the component pre-selected; a position left out or naming a part that is not a candidate
+  takes the component.
+- **D221. The explosion splits such a line into one node per part chosen.** `explode()` takes `components` (component
+  part id → part ids per position). A line with alternatives and a whole quantity becomes one node per distinct part,
+  in the order first met, each for the positions it fills (`slots`, quantity = their count), then scaled like any line
+  (D145). The node of an alternative has the path segment `<lineId>-<partId>`, so "use stock / build now" (D60) still
+  names one node; the component's node keeps `<lineId>`. Requirements, the pick list, shortages, what to make,
+  machine time and completion read the explosion and follow without their own rule; every place that passes a build's
+  chosen values (`picks`) passes its `components` too.
+- **D222. Costs: the recipe's cost is the standard composition; a range says what the choice can do.**
+  `CostCalculator` is unchanged (component of each line). `costRange()` gives the lowest and highest unit cost a build
+  may reach: per line with alternatives, the cheapest and the dearest candidate in every position, through kits and
+  sub-assemblies. The assembly page and Margins show it under the cost (and the rates it gives under the rate) when it
+  differs; the low-margin count and the average stay on the standard composition. The actual cost of a build is what
+  it consumed, as before (D94): a product whose builds differ is judged on its builds.
+- **D223. A sub-assembly taken from stock keeps no composition.** Stock is counted per part and option values (D184),
+  so two units of a made part built with different alternatives are the same stock. Alternatives are for the product
+  being built and its kits; a difference that must be told apart in stock is an option. Not enforced: a made
+  sub-assembly may have such lines, and a build that makes it now chooses for it.
+- **D224. Over MCP and CSV.** `get_assembly` shows a line's `alternatives`; `set_assembly_lines` takes them (left out:
+  the line keeps those of the same component's line it replaces, as for option rules; `[]` clears). `plan_build` and
+  `record_build` take them in `choices`: an entry names the component and its `parts` per position (as many as the
+  line's quantity, each a candidate, else the call is refused), beside or instead of `options`; `get_build` returns
+  them. No new tool, scope or action. `assemblies.csv` has an optional `alternatives` column (references separated by
+  `|`), exported too; without the column an import keeps the alternatives of the lines it replaces.
+- **D225. Words.** *Alternatives* / *alternatives* on a recipe line; on a build, *Components* / *Composants* lists
+  what was chosen, in order, runs of the same part grouped ("L · 3 × M · S"). *Variant* stays the assembly code and
+  *option* the part's values: a product sold in layouts now needs one variant.

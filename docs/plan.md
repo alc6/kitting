@@ -286,6 +286,19 @@ Stock leaving for a customer, recorded as such instead of an adjustment, with th
       deliveries in the moves ledger, the global search, backups and the history
 - [x] MCP: `list_deliveries`, `get_delivery` (`stock:read`), `record_delivery`, `cancel_delivery` (`stock:write`)
 
+## M22: Components chosen per build
+
+A recipe line with alternatives, and a build that says which part goes in each position: one recipe for a product
+sold in many compositions (D219–D225).
+
+- [ ] `assembly_lines.alternative_part_ids` and the tracked `build_component_choices` table (migration 0016)
+- [ ] Explosion, pick list, shortages and completion follow the parts a build chose (D221)
+- [ ] Assembly editor: alternatives of a line (add, remove), shown on the lines, the tree and the part's recipe
+- [ ] Build forms (new, record, edit) ask a part per position; the build page and list show the composition
+- [ ] Cost range on the assembly page and Margins (D222)
+- [ ] MCP (`get_assembly`, `set_assembly_lines`, `plan_build`, `record_build`, `get_build`), the skill, and the
+      `alternatives` column of `assemblies.csv` (D224)
+
 ## After v1 (ideas, not planned)
 
 - Customer deliveries, beyond M21: a customer list (contacts, addresses) instead of free text, a printable delivery
@@ -294,9 +307,9 @@ Stock leaving for a customer, recorded as such instead of an adjustment, with th
 
 - Shipments, beyond M17: carriers with a tracking URL pattern entered by an administrator (a link from the number
   alone), which receipt came with which shipment.
-- Substitute parts: a recipe line that takes one part or another (a 2 GB or a 4 GB board), chosen per build, with
-  stock and shortages counted for whichever is chosen.
-- A product configurator: choosing a product's values (and its substitutes) on one page with prices, then planning the
+- Components chosen per build, beyond M22: alternatives on a fractional line (any colour of filament, by weight), a
+  name per position, a selling price that follows the composition, the composition of a sub-assembly kept in stock.
+- A product configurator: choosing a product's values and components on one page with prices, then planning the
   build.
 - Part options, beyond M18: a price, standard cost or supplier reference per value; defining options over MCP; a shared
   catalogue of options when many parts repeat the same values.
