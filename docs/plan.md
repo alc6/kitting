@@ -286,17 +286,17 @@ Stock leaving for a customer, recorded as such instead of an adjustment, with th
       deliveries in the moves ledger, the global search, backups and the history
 - [x] MCP: `list_deliveries`, `get_delivery` (`stock:read`), `record_delivery`, `cancel_delivery` (`stock:write`)
 
-## M22: Components chosen per build
+## M22: Components chosen per build ✅
 
 A recipe line with alternatives, and a build that says which part goes in each position: one recipe for a product
 sold in many compositions (D219–D225).
 
-- [ ] `assembly_lines.alternative_part_ids` and the tracked `build_component_choices` table (migration 0016)
-- [ ] Explosion, pick list, shortages and completion follow the parts a build chose (D221)
-- [ ] Assembly editor: alternatives of a line (add, remove), shown on the lines, the tree and the part's recipe
-- [ ] Build forms (new, record, edit) ask a part per position; the build page and list show the composition
-- [ ] Cost range on the assembly page and Margins (D222)
-- [ ] MCP (`get_assembly`, `set_assembly_lines`, `plan_build`, `record_build`, `get_build`), the skill, and the
+- [x] `assembly_lines.alternative_part_ids` and the tracked `build_component_choices` table (migration 0016)
+- [x] Explosion, pick list, shortages and completion follow the parts a build chose (D221)
+- [x] Assembly editor: alternatives of a line (add, remove), shown on the lines, the tree and the part's recipe
+- [x] Build forms (new, record, edit) ask a part per position; the build page and list show the composition
+- [x] Cost range on the assembly page and Margins (D222)
+- [x] MCP (`get_assembly`, `set_assembly_lines`, `plan_build`, `record_build`, `get_build`), the skill, and the
       `alternatives` column of `assemblies.csv` (D224)
 
 ## After v1 (ideas, not planned)
