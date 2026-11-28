@@ -687,6 +687,8 @@ export const en = {
 		number: "Number",
 		part: "Product",
 		partHint: "A make part: finished product or sub-assembly to pre-build.",
+		components: "Components",
+		componentsHint: "The part that takes each position of a recipe line with alternatives, in the line's order.",
 		choosePart: "Choose",
 		variant: "Variant (active assembly)",
 		noActiveAssembly: "This part has no active assembly: create or activate one first.",

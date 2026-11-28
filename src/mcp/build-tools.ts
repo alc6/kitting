@@ -8,6 +8,8 @@ import { explode, walkTree } from "../domain/assembly-graph";
 import {
 	buildableProduct,
 	buildChoicesStatements,
+	buildComponents,
+	buildComponentsStatements,
 	buildInput,
 	buildPickList,
 	buildPicks,
@@ -165,6 +167,13 @@ const planBuild = tool({
 							ctx.user,
 							stamp,
 						),
+						...buildComponentsStatements(
+							ctx.db,
+							sql`(SELECT id FROM builds WHERE number = ${number})`,
+							values.components,
+							ctx.user,
+							stamp,
+						),
 					],
 				);
 				return {
@@ -235,10 +244,11 @@ const completeBuild = tool({
 	run: async (a, ctx) => {
 		const { build, part, assembly } = await buildByNumber(ctx.db, a.number);
 		if (!OPEN_STATUSES.includes(build.status)) refuse({ _: "build_not_open" });
-		const [graph, onHand, picks] = await Promise.all([
+		const [graph, onHand, picks, components] = await Promise.all([
 			loadGraph(ctx.db),
 			onHandByKey(ctx.db),
 			buildPicks(ctx.db, build.id),
+			buildComponents(ctx.db, build.id),
 		]);
 		const form: Record<string, string> = {};
 		// Every place a make part can appear (the assembly exploded with no stock: all built), to apply a choice by reference.
@@ -257,7 +267,7 @@ const completeBuild = tool({
 		}
 		// Serials go in the pick list's fields, named by the requirement's part and values (D184): a first pass
 		// without serials tells which requirements the build has, then each entry is matched to one by ref and options.
-		const first = exploding(() => buildPickList(graph, onHand, { ...build, picks }, part, form, false));
+		const first = exploding(() => buildPickList(graph, onHand, { ...build, picks, components }, part, form, false));
 		const problems: string[] = [];
 		const given = new Map<string, { label: string; sent: number }>();
 		for (const s of a.serials) {
@@ -284,7 +294,7 @@ const completeBuild = tool({
 				form[serialField(key, i)] = serial;
 			});
 		}
-		const pick = exploding(() => buildPickList(graph, onHand, { ...build, picks }, part, form, true));
+		const pick = exploding(() => buildPickList(graph, onHand, { ...build, picks, components }, part, form, true));
 		problems.push(...pick.problems.map((p) => errorMessage(p.key, p.vars)));
 		for (const [key, { label, sent }] of given) {
 			const needed = pick.serials.get(key)?.length ?? 0;
@@ -351,12 +361,12 @@ const recordBuild = tool({
 			throw new ToolError("Refused: your role does not allow planning builds, which recording one does.");
 		const { product, assembly, d, graph, values } = await checkBuildToPlan(a, ctx);
 		const onHand = await onHandByKey(ctx.db);
-		const { optionValues, picks } = values;
+		const { optionValues, picks, components } = values;
 		const pick = exploding(() =>
 			buildPickList(
 				graph,
 				onHand,
-				{ assemblyId: assembly.id, qtyMilli: d.qty, serial: d.serial || null, optionValues, picks },
+				{ assemblyId: assembly.id, qtyMilli: d.qty, serial: d.serial || null, optionValues, picks, components },
 				product,
 				{},
 				true,
@@ -386,6 +396,7 @@ const recordBuild = tool({
 							notes: d.notes,
 							optionValues,
 							picks,
+							components,
 						},
 						pick,
 						ctx.user,

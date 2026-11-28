@@ -5,6 +5,7 @@ import {
 	assemblies,
 	BUILD_STATUSES,
 	type BuildStatus,
+	buildComponentChoices,
 	buildLines,
 	buildMachineTimes,
 	buildOptionChoices,
@@ -15,13 +16,14 @@ import {
 	stockMoves,
 } from "../db/schema";
 import type { Statement } from "../lib/db";
-import { likePattern } from "../lib/sql";
+import { chunks, likePattern } from "../lib/sql";
 import { MILLI, mulDivCeil, roundDiv } from "../lib/units";
 import { type FieldErrors, field } from "../lib/validation";
 import type { Db } from "../types";
 import {
 	type AssemblyGraph,
 	CostCalculator,
+	candidateIds,
 	centsOf,
 	defaultAssembly,
 	type Explosion,
@@ -29,10 +31,12 @@ import {
 	type GraphPart,
 	type MakeChoice,
 	missingValues,
+	PATH_PATTERN,
 	type Requirement,
+	slotCount,
 	walkTree,
 } from "./assembly-graph";
-import { idsOf, keyOf, keyValues, type OptionDef, type OptionKey, stockKey } from "./option-keys";
+import { idList, idsOf, keyOf, keyValues, type OptionDef, type OptionKey, stockKey } from "./option-keys";
 import { keyFromForm, loadOptions } from "./options";
 import { moveValues } from "./stock";
 
@@ -204,7 +208,62 @@ export async function listBuilds(db: Db, f: BuildFilters = {}) {
 	// The values each build makes (D185), as text: "white · L".
 	const ids = [...new Set(rows.filter((r) => r.optionValues).map((r) => r.partId))];
 	const options = await loadOptions(db, ids);
-	return rows.map((r) => ({ ...r, values: keyValues(options.get(r.partId) ?? [], r.optionValues) }));
+	const compositions = await buildCompositions(
+		db,
+		rows.map((r) => r.id),
+	);
+	return rows.map((r) => ({
+		...r,
+		values: keyValues(options.get(r.partId) ?? [], r.optionValues),
+		// The parts it puts in the positions of lines that have alternatives (D225), as text: "SHELF-L · 3 × SHELF-M".
+		components: compositions.get(r.id) ?? "",
+	}));
+}
+
+/**
+ * The composition text of each build that has chosen components (D225): one query for all of them, the parts in position
+ * order. Several components are separated by "; ".
+ */
+export async function buildCompositions(db: Db, buildIds: number[]): Promise<Map<number, string>> {
+	const lists = new Map<number, string[][]>();
+	for (const part of chunks([...new Set(buildIds)])) {
+		const rows = await db.all<{ build_id: number; choice_id: number; ref: string }>(sql`
+			SELECT c.build_id, c.id AS choice_id, p.ref
+			FROM build_component_choices c, json_each('[' || c.chosen_part_ids || ']') j
+			JOIN parts p ON p.id = CAST(j.value AS INTEGER)
+			WHERE c.build_id IN (${sql.join(
+				part.map((id) => sql`${id}`),
+				sql`, `,
+			)})
+			ORDER BY c.build_id, c.id, j.key`);
+		const byChoice = new Map<number, { build: number; refs: string[] }>();
+		for (const r of rows) {
+			const entry = byChoice.get(r.choice_id) ?? { build: r.build_id, refs: [] };
+			entry.refs.push(r.ref);
+			byChoice.set(r.choice_id, entry);
+		}
+		for (const { build, refs } of byChoice.values()) lists.set(build, [...(lists.get(build) ?? []), refs]);
+	}
+	return new Map([...lists].map(([id, l]) => [id, compositionText(l)]));
+}
+
+/**
+ * A composition as the workshop reads it (D225): the parts of the positions in order, runs of the same part grouped:
+ * "SHELF-L · 3 × SHELF-M · SHELF-S". One list per component, separated by "; "; an empty list is left out.
+ */
+export function compositionText(lists: string[][]): string {
+	return lists
+		.map((refs) => {
+			const runs: { ref: string; n: number }[] = [];
+			for (const ref of refs) {
+				const last = runs[runs.length - 1];
+				if (last?.ref === ref) last.n++;
+				else runs.push({ ref, n: 1 });
+			}
+			return runs.map((r) => (r.n > 1 ? `${r.n} × ${r.ref}` : r.ref)).join(" · ");
+		})
+		.filter(Boolean)
+		.join("; ");
 }
 
 function queryBuilds(db: Db, f: BuildFilters) {
@@ -333,13 +392,62 @@ export function chosenComponents(
 	return [...found.values()];
 }
 
+const SLOT_PREFIX = "slot:";
+/** Form field of the part in a position of a line with alternatives (D220): `slot:<componentPartId>:<n>`, n from 1. */
+export const slotField = (partId: number, n: number) => `${SLOT_PREFIX}${partId}:${n}`;
+
+/** A component whose lines have alternatives, with the parts a position may take and how many positions there are. */
+export type SlotLine = { part: GraphPart; candidates: GraphPart[]; count: number };
+
+/**
+ * The components whose recipe lines have alternatives, anywhere in the assembly's structure (through kits and the
+ * sub-assemblies it may build, and those of the alternatives), in the order met (D220). The same component on several
+ * lines shares one choice: `count` is the largest quantity, `candidates` the union, in order.
+ */
+export function slotLines(graph: AssemblyGraph, assemblyId: number): SlotLine[] {
+	const found = new Map<number, SlotLine>();
+	const seen = new Set<number>();
+	const visit = (id: number) => {
+		const b = graph.assemblies.get(id);
+		if (!b || seen.has(id)) return;
+		seen.add(id);
+		for (const line of b.lines) {
+			const part = graph.parts.get(line.componentPartId);
+			if (!part) continue;
+			const count = slotCount(line);
+			const candidates = candidateIds(line).flatMap((cid) => graph.parts.get(cid) ?? []);
+			if (count > 0) {
+				const entry = found.get(part.id) ?? { part, candidates: [], count: 0 };
+				entry.count = Math.max(entry.count, count);
+				for (const c of candidates) if (!entry.candidates.some((x) => x.id === c.id)) entry.candidates.push(c);
+				found.set(part.id, entry);
+			}
+			// A kit or a sub-assembly built now may have lines with alternatives of its own, so may a part chosen in its place.
+			for (const c of count > 0 ? candidates : [part]) {
+				if (c.kind === "make" || c.kind === "kit") {
+					const sub = defaultAssembly(graph, c.id);
+					if (sub) visit(sub.id);
+				}
+			}
+		}
+	};
+	visit(assemblyId);
+	return [...found.values()];
+}
+
 /** The values a build form chose: the product's (`option:<id>`) and those of `pick:<partId>:<optionId>` fields. */
 export function readBuildValues(
 	graph: AssemblyGraph,
 	product: { id: number },
 	assemblyId: number | null,
 	form: Record<string, unknown>,
-): { optionValues: OptionKey; missing: OptionDef | null; picks: Map<number, number[]> } {
+): {
+	optionValues: OptionKey;
+	missing: OptionDef | null;
+	picks: Map<number, number[]>;
+	/** The part in each position of every line with alternatives (`slot:<part>:<n>`), the component by default. */
+	components: Map<number, number[]>;
+} {
 	const options = graph.parts.get(product.id)?.options ?? [];
 	const { key, missing } = keyFromForm(options, form);
 	const picks = new Map<number, number[]>();
@@ -352,7 +460,20 @@ export function readBuildValues(
 		}
 		if (ids.length) picks.set(c.part.id, ids);
 	}
-	return { optionValues: key, missing, picks };
+	// One entry per component with alternatives, always complete: a position left out or naming a part the lines do not
+	// accept takes the component (D220).
+	const components = new Map<number, number[]>();
+	for (const s of assemblyId === null ? [] : slotLines(graph, assemblyId)) {
+		components.set(
+			s.part.id,
+			Array.from({ length: s.count }, (_, i) => {
+				const raw = form[slotField(s.part.id, i + 1)];
+				const id = Number(typeof raw === "string" ? raw : "");
+				return s.candidates.some((c) => c.id === id) ? id : s.part.id;
+			}),
+		);
+	}
+	return { optionValues: key, missing, picks, components };
 }
 
 /**
@@ -363,11 +484,20 @@ export function buildValueProblems(
 	graph: AssemblyGraph,
 	assemblyId: number,
 	qtyMilli: number,
-	values: { optionValues: OptionKey; missing: OptionDef | null; picks: Map<number, number[]> },
+	values: {
+		optionValues: OptionKey;
+		missing: OptionDef | null;
+		picks: Map<number, number[]>;
+		components?: Map<number, number[]>;
+	},
 ): { key: string; vars?: Record<string, string> }[] {
 	const problems: { key: string; vars?: Record<string, string> }[] = [];
 	if (values.missing) problems.push({ key: "option_value_required", vars: { option: values.missing.name } });
-	const ex = explode(graph, assemblyId, qtyMilli, { values: idsOf(values.optionValues), picks: values.picks });
+	const ex = explode(graph, assemblyId, qtyMilli, {
+		values: idsOf(values.optionValues),
+		picks: values.picks,
+		components: values.components,
+	});
 	for (const m of missingValues(ex))
 		problems.push({ key: "option_value_missing", vars: { ref: m.part.ref, option: m.option, value: m.value } });
 	return problems;
@@ -400,6 +530,67 @@ export function buildChoicesStatements(
 				: [];
 		}),
 	];
+}
+
+/**
+ * Replaces the parts chosen for the positions of a build's lines with alternatives (D220): one row per component part, its
+ * `chosen_part_ids` one id per position in order (repeats kept, so not `keyOf`). `buildId` is SQL for a new build.
+ */
+export function buildComponentsStatements(
+	db: Db,
+	buildId: number | SQL,
+	components: Map<number, number[]>,
+	user: string,
+	now: string,
+): Statement[] {
+	return [
+		db.delete(buildComponentChoices).where(eq(buildComponentChoices.buildId, buildId)),
+		...[...components].flatMap(([partId, ids]) => {
+			const chosenPartIds = idList(ids);
+			return chosenPartIds
+				? [
+						db.insert(buildComponentChoices).values({
+							buildId,
+							partId,
+							chosenPartIds,
+							createdBy: user,
+							updatedBy: user,
+							createdAt: now,
+							updatedAt: now,
+						}),
+					]
+				: [];
+		}),
+	];
+}
+
+/** The parts chosen for the positions of a build's lines with alternatives, per component part. */
+export async function buildComponents(db: Db, buildId: number): Promise<Map<number, number[]>> {
+	const rows = await db
+		.select({ partId: buildComponentChoices.partId, chosen: buildComponentChoices.chosenPartIds })
+		.from(buildComponentChoices)
+		.where(eq(buildComponentChoices.buildId, buildId));
+	return new Map(rows.map((r) => [r.partId, idsOf(r.chosen)]));
+}
+
+/** The parts chosen for every open build, per build. */
+export async function openBuildComponents(db: Db): Promise<Map<number, Map<number, number[]>>> {
+	const rows = await db
+		.select({
+			buildId: buildComponentChoices.buildId,
+			partId: buildComponentChoices.partId,
+			chosen: buildComponentChoices.chosenPartIds,
+		})
+		.from(buildComponentChoices)
+		.innerJoin(builds, eq(buildComponentChoices.buildId, builds.id))
+		.where(inArray(builds.status, OPEN_STATUSES));
+	const byBuild = new Map<number, Map<number, number[]>>();
+	for (const r of rows) {
+		const m = byBuild.get(r.buildId) ?? new Map<number, number[]>();
+		m.set(r.partId, idsOf(r.chosen));
+		byBuild.set(r.buildId, m);
+	}
+	return byBuild;
 }
 
 /** The values chosen for a build, per component part. */
@@ -447,7 +638,7 @@ export function parseChoices(form: Record<string, unknown>): Map<string, MakeCho
 	for (const [key, value] of Object.entries(form)) {
 		if (!key.startsWith(CHOICE_PREFIX)) continue;
 		const path = key.slice(CHOICE_PREFIX.length);
-		if (!/^\d+(\/\d+)*$/.test(path)) continue;
+		if (!PATH_PATTERN.test(path)) continue;
 		if (value === "stock" || value === "build") choices.set(path, value);
 	}
 	return choices;
@@ -485,6 +676,7 @@ export function buildPickList(
 		serial: string | null;
 		optionValues?: OptionKey;
 		picks?: Map<number, number[]>;
+		components?: Map<number, number[]>;
 	},
 	product: { trackSerial: boolean },
 	form: Record<string, unknown>,
@@ -495,6 +687,7 @@ export function buildPickList(
 		choices: parseChoices(form),
 		values: idsOf(build.optionValues),
 		picks: build.picks,
+		components: build.components,
 	});
 	const serials = new Map<string, string[]>();
 	const errors: Record<string, string> = {};
@@ -694,16 +887,18 @@ export function recordStatements(
 		notes: string;
 		optionValues?: OptionKey;
 		picks?: Map<number, number[]>;
+		components?: Map<number, number[]>;
 	},
 	pick: PickList,
 	user: string,
 	now: string,
 ): Statement[] {
-	const { picks, ...build } = b;
+	const { picks, components, ...build } = b;
 	const id = sql`(SELECT id FROM builds WHERE number = ${b.number})`;
 	return [
 		createBuildStatement(db, { ...build, plannedFor: now.slice(0, 10) }, user, now),
 		...(picks?.size ? buildChoicesStatements(db, id, picks, user, now) : []),
+		...(components?.size ? buildComponentsStatements(db, id, components, user, now) : []),
 		...completionStatements(
 			db,
 			graph,

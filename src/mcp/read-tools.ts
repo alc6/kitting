@@ -12,6 +12,7 @@ import {
 	type MachineNeed,
 } from "../domain/assembly-graph";
 import {
+	buildComponents,
 	buildPickList,
 	buildPicks,
 	getBuildLines,
@@ -524,7 +525,11 @@ const getBuildTool = tool({
 		const { build, part, assembly } = await buildByNumber(db, a.number);
 		const [revisionFiles, ownFiles] = await Promise.all([assemblyFiles(db, assembly.id), partFiles(db, part.id)]);
 		const files = [...filesView(revisionFiles, origin, "assembly"), ...filesView(ownFiles, origin, "part")];
-		const [graph, picks] = await Promise.all([loadGraph(db), buildPicks(db, build.id)]);
+		const [graph, picks, components] = await Promise.all([
+			loadGraph(db),
+			buildPicks(db, build.id),
+			buildComponents(db, build.id),
+		]);
 		const header = {
 			number: build.number,
 			status: build.status,
@@ -574,7 +579,7 @@ const getBuildTool = tool({
 		}
 		if (build.status === "cancelled") return { build: header, files };
 		const onHand = await onHandByKey(db);
-		const pick = exploding(() => buildPickList(graph, onHand, { ...build, picks }, part, {}, false));
+		const pick = exploding(() => buildPickList(graph, onHand, { ...build, picks, components }, part, {}, false));
 		return {
 			build: header,
 			pickList: pick.explosion.requirements.map((r) => {

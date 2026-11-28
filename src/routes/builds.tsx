@@ -14,6 +14,9 @@ import {
 import {
 	buildableProduct,
 	buildChoicesStatements,
+	buildComponents,
+	buildComponentsStatements,
+	buildCompositions,
 	buildEditInput,
 	buildInput,
 	buildPickList,
@@ -40,8 +43,11 @@ import {
 	readBuildValues,
 	recordProblems,
 	recordStatements,
+	type SlotLine,
 	serialCount,
 	serialField,
+	slotField,
+	slotLines,
 	startBuildStatement,
 	unitsToBuild,
 	updateBuildStatement,
@@ -188,12 +194,14 @@ export function BuildsTable(props: { rows: BuildRow[]; emptyClass?: string; comp
 									<span class="text-muted-foreground">{b.partName}</span>
 								</span>
 								{b.values ? <span class="block text-xs text-muted-foreground">{b.values}</span> : null}
+								{b.components ? <span class="block truncate text-xs text-muted-foreground">{b.components}</span> : null}
 							</TableCell>
 						) : (
 							<TableCell>
 								<span class={cn(CODE, "font-medium")}>{b.partRef}</span>{" "}
 								<span class="text-muted-foreground">{b.partName}</span>
 								{b.values ? <span class="block text-xs text-muted-foreground">{b.values}</span> : null}
+								{b.components ? <span class="block text-xs text-muted-foreground">{b.components}</span> : null}
 							</TableCell>
 						)}
 						{props.compact ? null : (
@@ -503,6 +511,7 @@ function NewBuildForm(props: {
 	const productOptions = (props.product && props.graph?.parts.get(props.product.id)?.options) || [];
 	const assemblyId = Number(props.values.assembly_id);
 	const chosen = props.graph && assemblyId ? chosenComponents(props.graph, assemblyId) : [];
+	const slots = props.graph && assemblyId ? slotLines(props.graph, assemblyId) : [];
 	const reload = {
 		"hx-get": base,
 		"hx-include": "closest form",
@@ -637,6 +646,7 @@ function NewBuildForm(props: {
 										/>
 									</div>
 									<BuildValueFields productOptions={productOptions} chosen={chosen} {...p} />
+									<ComponentFields slots={slots} {...p} />
 									<TextArea name="notes" label={t.common.notes} {...p} />
 								</>
 							)
@@ -687,11 +697,42 @@ function BuildValueFields(props: {
 	);
 }
 
-/** The form values of a build's stored values (D185, D187). */
+/**
+ * The parts of a build (D220): one select per position of each recipe line with alternatives (`slot:<part>:<n>`), the
+ * candidates to choose from, the component preselected.
+ */
+function ComponentFields(props: { slots: SlotLine[]; values: FormValues; errors: FormErrors }) {
+	const { t } = useApp();
+	if (props.slots.length === 0) return null;
+	return (
+		<FieldSet legend={t.builds.components}>
+			<div class="grid gap-4 md:grid-cols-2">
+				{props.slots.flatMap((s) =>
+					Array.from({ length: s.count }, (_, i) => {
+						const name = slotField(s.part.id, i + 1);
+						return (
+							<SelectField
+								name={name}
+								label={`${s.part.ref} · ${i + 1}`}
+								values={{ [name]: props.values[name] ?? String(s.part.id) }}
+								errors={props.errors}
+								options={s.candidates.map((c) => ({ value: String(c.id), label: `${c.ref} — ${c.name}` }))}
+							/>
+						);
+					}),
+				)}
+			</div>
+			<FieldDescription>{t.builds.componentsHint}</FieldDescription>
+		</FieldSet>
+	);
+}
+
+/** The form values of a build's stored values (D185, D187) and chosen parts (D220). */
 function buildValueForm(
 	graph: AssemblyGraph,
 	build: { partId: number; assemblyId: number; optionValues: OptionKey },
 	picks: Map<number, number[]>,
+	components: Map<number, number[]>,
 ): FormValues {
 	const values: FormValues = {};
 	const ids = idsOf(build.optionValues);
@@ -704,6 +745,15 @@ function buildValueForm(
 			const v = o.values.find((x) => (picks.get(c.part.id) ?? []).includes(x.id)) ?? defaultValue(o);
 			if (v) values[pickField(c.part.id, o.id)] = String(v.id);
 		}
+	for (const s of slotLines(graph, build.assemblyId)) {
+		const stored = components.get(s.part.id) ?? [];
+		for (let i = 0; i < s.count; i++) {
+			const id = stored[i];
+			values[slotField(s.part.id, i + 1)] = String(
+				id !== undefined && s.candidates.some((c) => c.id === id) ? id : s.part.id,
+			);
+		}
+	}
 	return values;
 }
 
@@ -866,6 +916,13 @@ buildRoutes.post("/", requirePermission("builds.plan"), async (c) => {
 					user,
 					nowIso(),
 				),
+				...buildComponentsStatements(
+					db,
+					sql`(SELECT id FROM builds WHERE number = ${number})`,
+					checked.values.components,
+					user,
+					nowIso(),
+				),
 			]);
 			return redirectOk(c, `/builds/${results[0][0]?.id}`, "created");
 		} catch (err) {
@@ -905,11 +962,11 @@ async function recordBuild(c: Context<AppEnv>, body: Record<string, unknown>) {
 	Object.assign(errors, checked.errors);
 	if (Object.keys(errors).length > 0) return refuse();
 	const onHand = await onHandByKey(db);
-	const { optionValues, picks } = checked.values;
+	const { optionValues, picks, components } = checked.values;
 	const pick = buildPickList(
 		graph,
 		onHand,
-		{ assemblyId, qtyMilli: d.qty, serial: d.serial || null, optionValues, picks },
+		{ assemblyId, qtyMilli: d.qty, serial: d.serial || null, optionValues, picks, components },
 		product,
 		{},
 		true,
@@ -935,6 +992,7 @@ async function recordBuild(c: Context<AppEnv>, body: Record<string, unknown>) {
 						notes: d.notes,
 						optionValues,
 						picks,
+						components,
 					},
 					pick,
 					c.var.user,
@@ -963,7 +1021,7 @@ buildRoutes.post("/record", requirePermission("builds.complete"), async (c) => {
 // ---------------------------------------------------------------------------
 // Detail, pick list, completion
 
-function BuildHeader(props: { data: BuildData; options: OptionDef[]; deliverable: boolean }) {
+function BuildHeader(props: { data: BuildData; options: OptionDef[]; deliverable: boolean; components: string }) {
 	const view = useApp();
 	const { t } = view;
 	const { build, part, assembly } = props.data;
@@ -989,6 +1047,14 @@ function BuildHeader(props: { data: BuildData; options: OptionDef[]; deliverable
 						<>
 							<span aria-hidden="true">·</span>
 							<span>{values}</span>
+						</>
+					) : null}
+					{props.components ? (
+						<>
+							<span aria-hidden="true">·</span>
+							<span>
+								{t.builds.components}: {props.components}
+							</span>
 						</>
 					) : null}
 				</span>
@@ -1031,6 +1097,7 @@ function EditCard(props: {
 	errors: FormErrors;
 	productOptions: OptionDef[];
 	chosen: { part: { id: number; ref: string }; options: OptionDef[] }[];
+	slots: SlotLine[];
 }) {
 	const { t } = useApp();
 	const p = { values: props.values, errors: props.errors };
@@ -1044,6 +1111,7 @@ function EditCard(props: {
 					</div>
 					<TextArea name="notes" label={t.common.notes} {...p} />
 					<BuildValueFields productOptions={props.productOptions} chosen={props.chosen} {...p} />
+					<ComponentFields slots={props.slots} {...p} />
 				</FieldGroup>
 				<div class="flex flex-wrap items-center gap-2">
 					<Button variant="outline" icon={icons.save}>
@@ -1552,8 +1620,13 @@ async function renderBuild(
 	let body: Child;
 	const options = await loadOptions(db);
 	if (open) {
-		const [graph, onHand, picks] = await Promise.all([loadGraph(db), onHandByKey(db), buildPicks(db, build.id)]);
-		const pick = buildPickList(graph, onHand, { ...build, picks }, part, form, opts.validate ?? false);
+		const [graph, onHand, picks, components] = await Promise.all([
+			loadGraph(db),
+			onHandByKey(db),
+			buildPicks(db, build.id),
+			buildComponents(db, build.id),
+		]);
+		const pick = buildPickList(graph, onHand, { ...build, picks, components }, part, form, opts.validate ?? false);
 		const calc = new CostCalculator(graph);
 		const tracked = pick.explosion.requirements.filter((r) => r.part.trackSerial);
 		const hints = new Map(
@@ -1589,12 +1662,13 @@ async function renderBuild(
 								serial: build.serial ?? "",
 								planned_for: build.plannedFor ?? "",
 								notes: build.notes,
-								...buildValueForm(graph, build, picks),
+								...buildValueForm(graph, build, picks, components),
 							}
 						}
 						errors={translateErrors(c, opts.editErrors ?? {}, opts.editVars)}
 						productOptions={graph.parts.get(part.id)?.options ?? []}
 						chosen={chosenComponents(graph, build.assemblyId)}
+						slots={slotLines(graph, build.assemblyId)}
 					/>
 				) : null}
 				<PickListForm
@@ -1736,16 +1810,23 @@ async function renderBuild(
 		);
 	}
 	// What the person building needs to open: the revision's files, then the part's own (D159).
-	const [revisionFiles, ownFiles, delivery] = await Promise.all([
+	const [revisionFiles, ownFiles, delivery, compositions] = await Promise.all([
 		assemblyFiles(db, data.assembly.id),
 		partFiles(db, part.id),
 		buildDelivery(db, build, part),
+		buildCompositions(db, [build.id]),
 	]);
+	const composition = compositions.get(build.id) ?? "";
 	return page(
 		c,
 		`${build.number} · ${part.ref}`,
 		<>
-			<BuildHeader data={data} options={options.get(part.id) ?? []} deliverable={delivery.deliverable} />
+			<BuildHeader
+				data={data}
+				options={options.get(part.id) ?? []}
+				deliverable={delivery.deliverable}
+				components={composition}
+			/>
 			<Flash message={flash} />
 			{delivery.delivered.map((d) => (
 				<Alert variant="success">
@@ -1849,6 +1930,7 @@ buildRoutes.post("/:id", requirePermission("builds.plan"), async (c) => {
 			now,
 		),
 		...buildChoicesStatements(c.var.db, build.id, checked.values.picks, c.var.user, now),
+		...buildComponentsStatements(c.var.db, build.id, checked.values.components, c.var.user, now),
 	]);
 	return redirectOk(c, `/builds/${build.id}`);
 });
@@ -1881,8 +1963,13 @@ buildRoutes.post("/:id/complete", requirePermission("builds.complete"), async (c
 	const form: Record<string, string> = {};
 	for (const [k, v] of Object.entries(body)) if (typeof v === "string") form[k] = v;
 	// Never trust client quantities: re-explode with current stock and the submitted choices.
-	const [graph, onHand, picks] = await Promise.all([loadGraph(db), onHandByKey(db), buildPicks(db, build.id)]);
-	const pick = buildPickList(graph, onHand, { ...build, picks }, part, form, true);
+	const [graph, onHand, picks, components] = await Promise.all([
+		loadGraph(db),
+		onHandByKey(db),
+		buildPicks(db, build.id),
+		buildComponents(db, build.id),
+	]);
+	const pick = buildPickList(graph, onHand, { ...build, picks, components }, part, form, true);
 	if (Object.keys(pick.errors).length > 0 || pick.problems.length > 0) {
 		return renderBuild(c, data, form, { validate: true, status: 422 });
 	}

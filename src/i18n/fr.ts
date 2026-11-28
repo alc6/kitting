@@ -704,6 +704,8 @@ export const fr: Dict = {
 		number: "Numéro",
 		part: "Produit",
 		partHint: "Un article fabriqué : produit fini ou sous-ensemble à préparer.",
+		components: "Composants",
+		componentsHint: "L’article de chaque position d’une ligne de recette avec alternatives, dans l’ordre de la ligne.",
 		choosePart: "Choisir",
 		variant: "Variante (assemblage actif)",
 		noActiveAssembly: "Cet article n’a pas d’assemblage actif : créez-en ou activez-en un d’abord.",
