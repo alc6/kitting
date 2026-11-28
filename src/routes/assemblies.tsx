@@ -576,6 +576,11 @@ function LinesEditor(props: {
 	componentOptions: Map<number, OptionDef[]>;
 	/** The alternatives of each line (D219), by line id. */
 	alternatives: Map<number, { id: number; ref: string; name: string }[]>;
+	/**
+	 * Why the last action was refused (`?err=`), shown inside the card: the line forms swap only the card with htmx, so
+	 * a message above it would never appear.
+	 */
+	refused: string | null;
 	values: FormValues;
 	errors: FormErrors;
 }) {
@@ -597,6 +602,11 @@ function LinesEditor(props: {
 					<CardTitle>{t.assemblies.editor}</CardTitle>
 					<CardDescription>{fmt(t.assemblies.linesCount, { n: props.lines.length })}</CardDescription>
 				</CardHeader>
+				{props.refused ? (
+					<CardContent>
+						<Alert variant="destructive">{props.refused}</Alert>
+					</CardContent>
+				) : null}
 				<ProductionBar
 					assembly={assembly}
 					part={props.part}
@@ -1295,17 +1305,17 @@ async function renderEditor(
 		<>
 			<AssemblyHeader assembly={assembly} part={part} tab="editor" pricing={assemblyPricing(part, assembly, calc)} />
 			<Flash ok={c.req.query("ok")} message={c.req.query("ok") === "activated" ? t.assemblies.activated : undefined} />
-			{c.req.query("err") ? (
-				<Alert variant="destructive">
-					{errorText(t, c.req.query("err") ?? "", {
-						ref: c.req.query("ref") ?? "",
-						parent: c.req.query("parent") ?? "",
-						unit: c.req.query("unit") ?? "",
-						...ALTERNATIVES_QTY_VARS,
-					})}
-				</Alert>
-			) : null}
 			<LinesEditor
+				refused={
+					c.req.query("err")
+						? errorText(t, c.req.query("err") ?? "", {
+								ref: c.req.query("ref") ?? "",
+								parent: c.req.query("parent") ?? "",
+								unit: c.req.query("unit") ?? "",
+								...ALTERNATIVES_QTY_VARS,
+							})
+						: null
+				}
 				assembly={assembly}
 				part={part}
 				lines={lines}
