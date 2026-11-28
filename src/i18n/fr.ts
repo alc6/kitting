@@ -977,7 +977,7 @@ export const fr: Dict = {
 			machines:
 				"Mise à jour ou création par nom. type est le nom d’un type de machine ; status vaut active, maintenance ou retired.",
 			assemblies:
-				"Une ligne par composant. Les lignes sont regroupées par parent_ref + code + revision ; les composants de chaque assemblage sont remplacés. options fixe les valeurs d’un composant qui a des options : Couleur=noir toujours, Taille=* choisie à la planification d’une fabrication, | entre les options ; les options absentes suivent la fabrication. Sans cette colonne, les options des lignes existantes sont conservées.",
+				"Une ligne par composant. Les lignes sont regroupées par parent_ref + code + revision ; les composants de chaque assemblage sont remplacés. options fixe les valeurs d’un composant qui a des options : Couleur=noir toujours, Taille=* choisie à la planification d’une fabrication, | entre les options ; les options absentes suivent la fabrication. alternatives liste les articles qui peuvent prendre la place d’un composant dans une fabrication, séparés par | (quantité entière de 1 à 24). Sans la colonne options ou alternatives, celles des lignes existantes sont conservées.",
 			stock:
 				"Fixe le stock à la quantité comptée en créant un mouvement d’inventaire pour l’écart. Articles suivis par n° de série : une ligne par numéro. Un article avec options a une ligne par valeurs, écrites dans options (Couleur=blanc|Taille=L).",
 		},

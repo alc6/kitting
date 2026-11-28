@@ -227,6 +227,8 @@ function treeNode(n: ExplodedNode, calc: CostCalculator, lines: Map<number, Grap
 		perParentMilli: n.perParentMilli,
 		parentBatchMilli: n.parentBatchMilli !== MILLI ? n.parentBatchMilli : undefined,
 		qtyMilli: n.qtyMilli,
+		// The parts that may take this line's place in a build (D219); the line is shown with its own component.
+		alternatives: n.alternatives.length ? n.alternatives.map((p) => p.ref) : undefined,
 		mode: n.mode,
 		unitCostCents: centsOf(cost.millicents),
 		extendedCostCents: centsOf(calc.extended(n.part.id, n.qtyMilli)),
@@ -240,7 +242,7 @@ const getAssemblyTool = tool({
 	name: "get_assembly",
 	title: "Assembly tree",
 	description:
-		"The full structure of an assembly as a tree: per line the quantity per parent (per_parent: per batch of the parent when it makes batches, parent_batch units at a time) and the cumulative quantity for the requested quantity (qty), with unit and extended costs and the cost roll-up per unit. Sub-assemblies (make) and kits are expanded through their active assemblies. A component with options shows the values it takes here (options) and its line's rules: fixed (always this value), choose (asked when a build is planned); an option in neither follows the build. Also the files of this revision (print files, assembly instructions…).",
+		"The full structure of an assembly as a tree: per line the quantity per parent (per_parent: per batch of the parent when it makes batches, parent_batch units at a time) and the cumulative quantity for the requested quantity (qty), with unit and extended costs and the cost roll-up per unit. Sub-assemblies (make) and kits are expanded through their active assemblies. A line that has alternatives (parts that may take its component's place in a build) lists them as alternatives, and the cost gets a range (unit_cost_min, unit_cost_max) when the choice can change it; the tree itself is the standard composition, each line's own component. A component with options shows the values it takes here (options) and its line's rules: fixed (always this value), choose (asked when a build is planned); an option in neither follows the build. Also the files of this revision (print files, assembly instructions…).",
 	rule: { scope: "catalog:read" },
 	input: z.object({ ...assemblySelector, qty: quantity.optional().describe('How many to build (default "1").') }),
 	run: async (a, { db, origin }) => {
@@ -250,6 +252,7 @@ const getAssemblyTool = tool({
 		const calc = new CostCalculator(graph);
 		const ex = exploding(() => explode(graph, assembly.id, qty));
 		const unit = calc.assembly(assembly.id);
+		const range = calc.costRange(assembly.id);
 		const lineById = linesOf(graph);
 		const machine = assembly.machineTypeId === null ? undefined : graph.machineTypes.get(assembly.machineTypeId);
 		return {
@@ -270,6 +273,10 @@ const getAssemblyTool = tool({
 				unitCostCents: centsOf(unit.millicents),
 				totalCostCents: centsOf(roundDiv(qty * unit.millicents, MILLI)),
 				incomplete: unit.incomplete,
+				// What the unit cost may become with the components a build chooses for lines with alternatives (D222).
+				...(centsOf(range.minMillicents) === centsOf(range.maxMillicents)
+					? {}
+					: { unitCostMinCents: centsOf(range.minMillicents), unitCostMaxCents: centsOf(range.maxMillicents) }),
 				missingCosts: [
 					...refsOf(graph, unit.missing),
 					...(unit.missingMachines ?? []).map((id) => graph.machineTypes.get(id)?.name ?? String(id)),
@@ -286,7 +293,7 @@ const explodeAssembly = tool({
 	name: "explode_assembly",
 	title: "Explode an assembly",
 	description:
-		"The flat list of components needed to build a quantity of an assembly, with on-hand and shortfall per component. With use_stock, sub-assemblies already in stock are taken from stock instead of being built (their components are then not needed). Fee lines are listed separately (cost only). Components with options are listed per values, with the stock of those values; options sets the values of the product (defaults otherwise).",
+		"The flat list of components needed to build a quantity of an assembly, with on-hand and shortfall per component. With use_stock, sub-assemblies already in stock are taken from stock instead of being built (their components are then not needed). Fee lines are listed separately (cost only). Components with options are listed per values, with the stock of those values; options sets the values of the product (defaults otherwise). It always follows the standard composition (each line's own component, whatever alternatives it has): what a build chose for those lines is in get_build.",
 	rule: { scope: "catalog:read" },
 	input: z.object({
 		...assemblySelector,
@@ -518,7 +525,7 @@ const getBuildTool = tool({
 	name: "get_build",
 	title: "Build details",
 	description:
-		"One build by number (e.g. B-0001). A done build returns its as-built record (consumed components with serials and frozen unit costs, and which build made each serial sub-assembly). An open build returns its pick list from current stock: components, shortfalls, serials to scan, sub-assemblies taken from stock or built, and problems blocking completion. A build in options shows them (options, and choices for the components its recipe leaves to the build), as do its pick list and as-built lines. Every build lists the files to make it: its assembly revision's, then the part's own.",
+		"One build by number (e.g. B-0001). A done build returns its as-built record (consumed components with serials and frozen unit costs, and which build made each serial sub-assembly). An open build returns its pick list from current stock: components, shortfalls, serials to scan, sub-assemblies taken from stock or built, and problems blocking completion. A build in options shows them (options, and choices for the components its recipe leaves to the build), as do its pick list and as-built lines. A build of a recipe with alternatives shows in choices the part it chose for each position (parts, in order), and its pick list follows them. Every build lists the files to make it: its assembly revision's, then the part's own.",
 	rule: { scope: "builds:read" },
 	input: z.object({ number: z.string().trim().min(1).max(32).describe('The build number, e.g. "B-0001".') }),
 	run: async (a, { db, origin }) => {
@@ -540,7 +547,7 @@ const getBuildTool = tool({
 			serial: build.serial,
 			// The values it makes and the values chosen for the components its recipe leaves to the build (D185, D187).
 			options: optionsView(graph.parts.get(part.id)?.options ?? [], build.optionValues),
-			choices: choicesView(graph.parts, picks),
+			choices: choicesView(graph.parts, picks, components),
 			assembly: { assemblyId: assembly.id, code: assembly.code, revision: assembly.revision },
 			plannedFor: build.plannedFor,
 			doneAt: build.doneAt,

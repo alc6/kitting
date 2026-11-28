@@ -133,7 +133,7 @@ The machines the workshop owns, matched by name. `type` is the name of a machine
 ## assemblies.csv
 
 `parent_ref,code,revision,status,component_ref,qty`, plus the optional `sale_price`, `batch_qty`, `machine`,
-`machine_minutes`, `notes` and `options`
+`machine_minutes`, `notes`, `options` and `alternatives`
 
 One row per component. Rows are grouped by `parent_ref`, `code` and `revision`, and each assembly in the file ends
 up with exactly the components listed for it.
@@ -152,6 +152,12 @@ up with exactly the components listed for it.
   is an error on that row. Without the `options` column, a replaced line keeps the rule of the line of the same
   component in the assembly (the first line of the component keeps the first one's, the second the second's), and a new
   line follows the build. A change of rule shows as an update in the preview.
+- `alternatives`, per row, lists the parts that may take the line's component in a build (a recipe line of 5 `SHELF-M`
+  with `SHELF-S|SHELF-L`), references separated by `|`, in the order to show them. The line's `qty` must then be a
+  whole number of units from 1 to 24 (each unit is a position a build fills), and each alternative a known part in the
+  component's unit, not the component itself, listed once, with no loop under `parent_ref`. Without the `alternatives`
+  column, a replaced line keeps the alternatives of the line of the same component in the assembly, like `options`;
+  an empty cell clears them. The export has the column, and a change of list shows as an update.
 
 ## stock.csv
 

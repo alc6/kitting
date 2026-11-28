@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { toWire } from "../src/mcp/wire";
+import { bookcase } from "./alternatives-fixture";
 import {
 	assemblyId,
 	changeSql,
@@ -49,6 +50,7 @@ const SALE = 999999; // selling price of LAMP-DESK
 const RATE = 66666; // hourly rate of the FDM printer type
 const SHIPPING = 55555; // shipping and duties on the PO (D201), spread over its line: 1087.65 a unit landed
 const DUTIES = 44444;
+const ALT = 31337; // standard cost of WIDGET-ALT, an alternative of WIDGET's line: the assembly's cost range (D222)
 const AMOUNTS = [
 	"1234.56",
 	"1111.11",
@@ -60,9 +62,22 @@ const AMOUNTS = [
 	"444.44",
 	"1087.65",
 	"10876.49",
+	"313.37",
 ];
 /** The same amounts in cents, as a raw snapshot would hold them. */
-const CENTS = ["123456", "111111", "999999", "98765", "987650", "66666", "55555", "44444", "108765", "1087649"];
+const CENTS = [
+	"123456",
+	"111111",
+	"999999",
+	"98765",
+	"987650",
+	"66666",
+	"55555",
+	"44444",
+	"108765",
+	"1087649",
+	"31337",
+];
 
 /**
  * Demo data, the amounts above, a lamp built with serial components, a WIDGET (one BOX-LAMP each) with an open
@@ -95,10 +110,19 @@ async function seed() {
 	});
 	expect(delivered.status).toBe(303);
 
-	await insertPart("WIDGET", "make");
+	const widgetPart = await insertPart("WIDGET", "make");
 	await importCsv(
 		"assemblies",
 		"parent_ref,code,revision,status,sale_price,component_ref,qty\nWIDGET,std,R1,active,,BOX-LAMP,1\n",
+	);
+	// An alternative to its component, with a distinctive cost: get_assembly then gives a cost range (D222).
+	const alt = await insertPart("WIDGET-ALT", "buy", { costCents: ALT });
+	await seedSql(
+		stmt(
+			"UPDATE assembly_lines SET alternative_part_ids = ? WHERE assembly_id = (SELECT id FROM assemblies WHERE parent_part_id = ?)",
+			String(alt),
+			widgetPart,
+		),
 	);
 	const widget = await planBuild("WIDGET", { qty: "100" });
 
@@ -844,5 +868,75 @@ describe("read tools with part options", () => {
 			ref: "NL-COVER-WG",
 			missing_value: { option: "Colour", value: "black" },
 		});
+	});
+});
+
+describe("read tools with alternatives (D224)", () => {
+	const SCOPES = ["catalog:read", "builds:read"];
+	const plan = async (f: Awaited<ReturnType<typeof bookcase>>, parts: number[]) => {
+		const res = await postForm("/builds", {
+			part_id: String(f.product),
+			assembly_id: String(f.assemblyId),
+			qty: "1",
+			serial: "",
+			planned_for: "",
+			notes: "",
+			...Object.fromEntries(parts.map((p, i) => [`slot:${f.medium}:${i + 1}`, String(p)])),
+		});
+		expect(res.status).toBe(303);
+	};
+
+	it("shows a line's alternatives and the cost range next to the unit cost, and keeps the tree on the standard composition", async () => {
+		const f = await bookcase();
+		const token = await connect(SCOPES);
+		const r = await callTool(token, "get_assembly", { assembly: "BOOKCASE" });
+		const lines = r.data.lines as { ref: string; qty: string; alternatives?: string[] }[];
+		expect(lines.map((l) => [l.ref, l.qty, l.alternatives])).toEqual([
+			["FRAME", "1", undefined],
+			["SHELF-M", "5", ["SHELF-S", "SHELF-L"]],
+			["DOOR", "1", undefined],
+		]);
+		// 10.00 + 5 x 3.00 + 7.00 for the standard composition; 27.00 to 39.50 whatever the build chooses.
+		expect(r.data.cost).toMatchObject({ unit_cost: "32.00", unit_cost_min: "27.00", unit_cost_max: "39.50" });
+		// A recipe without alternatives has no range.
+		await insertPart("PLAIN", "make");
+		await importCsv("assemblies", "parent_ref,status,component_ref,qty\nPLAIN,active,FRAME,1\n");
+		const plain = await callTool(token, "get_assembly", { assembly: "PLAIN" });
+		expect(plain.data.cost).not.toHaveProperty("unit_cost_min");
+		// explode_assembly stays on the standard composition.
+		const flat = await callTool(token, "explode_assembly", { assembly: "BOOKCASE", qty: "1" });
+		expect((flat.data.components as { ref: string; qty: string }[]).map((c) => [c.ref, c.qty])).toEqual([
+			["DOOR", "1"],
+			["FRAME", "1"],
+			["SHELF-M", "5"],
+		]);
+		expect(f.product).toBeGreaterThan(0);
+	});
+
+	it("shows the parts a build chose in get_build, in order", async () => {
+		const f = await bookcase();
+		await plan(f, [f.large, f.medium, f.medium, f.medium, f.small]);
+		const token = await connect(SCOPES);
+		const r = await callTool(token, "get_build", { number: "B-0001" });
+		expect((r.data.build as { choices: unknown }).choices).toEqual([
+			{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-M", "SHELF-M", "SHELF-M", "SHELF-S"] },
+		]);
+		const pick = (r.data.pick_list as { ref: string; qty: string }[]).filter((p) => p.ref.startsWith("SHELF"));
+		expect(pick.map((p) => [p.ref, p.qty])).toEqual([
+			["SHELF-L", "1"],
+			["SHELF-M", "3"],
+			["SHELF-S", "1"],
+		]);
+	});
+
+	it("gives a user who may not see costs no range", async () => {
+		await bookcase();
+		await setRole("operator");
+		const token = await connect(SCOPES, { overrides: NOT_ADMIN });
+		const r = await callTool(token, "get_assembly", { assembly: "BOOKCASE" }, NOT_ADMIN);
+		expect(r.data.costs_hidden).toBe(true);
+		expect(r.text).not.toContain("unit_cost_min");
+		expect(r.text).not.toContain("27.00");
+		expect((r.data.lines as { alternatives?: string[] }[])[1]?.alternatives).toEqual(["SHELF-S", "SHELF-L"]);
 	});
 });

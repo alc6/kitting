@@ -956,7 +956,7 @@ export const en = {
 			machine_types: "Upsert by name. hourly_rate is the cost of one hour on a machine of the type (empty: unknown).",
 			machines: "Upsert by name. type is the name of a machine type; status is active, maintenance or retired.",
 			assemblies:
-				"One row per component of an assembly. Rows are grouped by parent_ref + code + revision; the components of each assembly are replaced. options sets the values of a component with options: Colour=black always, Size=* chosen when a build is planned, | between options; options left out follow the build. Without the column, the options of existing lines are kept.",
+				"One row per component of an assembly. Rows are grouped by parent_ref + code + revision; the components of each assembly are replaced. options sets the values of a component with options: Colour=black always, Size=* chosen when a build is planned, | between options; options left out follow the build. alternatives lists the parts that may take a component's place in a build, separated by | (a whole quantity from 1 to 24). Without the options or alternatives column, those of existing lines are kept.",
 			stock:
 				"Sets on-hand to the counted quantity by posting a count move for the difference. For serial-tracked parts, one row per serial. A part with options has one row per values, written in options (Colour=white|Size=L).",
 		},

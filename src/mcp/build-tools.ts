@@ -4,7 +4,7 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { loadGraph } from "../domain/assemblies";
-import { explode, walkTree } from "../domain/assembly-graph";
+import { explode, PATH_PATTERN, walkTree } from "../domain/assembly-graph";
 import {
 	buildableProduct,
 	buildChoicesStatements,
@@ -52,7 +52,15 @@ import {
 	tool,
 	writes,
 } from "./kit";
-import { choicesInput, choicesView, optionsInput, optionsView, readToolBuildValues, selectByOptions } from "./options";
+import {
+	type ChoiceArg,
+	choicesInput,
+	choicesView,
+	optionsInput,
+	optionsView,
+	readToolBuildValues,
+	selectByOptions,
+} from "./options";
 
 const now = () => new Date().toISOString();
 
@@ -93,7 +101,7 @@ async function checkBuildToPlan(
 		batches?: string | number | undefined;
 		code?: string | undefined;
 		options?: Record<string, string> | undefined;
-		choices: { ref: string; options: Record<string, string> }[];
+		choices: ChoiceArg[];
 		serial: string;
 		planned_for?: string | undefined;
 		notes: string;
@@ -130,7 +138,7 @@ const planBuild = tool({
 	name: "plan_build",
 	title: "Plan a build",
 	description:
-		"Plans a build (production order) of a make part from one of its active assemblies, as the new build form does. A product with options is planned in one value of each (options), and components whose recipe lines leave options to the build need their values too (choices): they are stored on the build and followed by the pick list, the shortages and completion. A serial-tracked product is built one unit at a time with its own serial, unused by other builds. Then get_build shows its pick list and complete_build records it.",
+		"Plans a build (production order) of a make part from one of its active assemblies, as the new build form does. A product with options is planned in one value of each (options), and components whose recipe lines leave options to the build need their values too (choices), and for a recipe line with alternatives choices gives the part in each position (parts, one reference per position, in order; positions left out take the component): they are stored on the build and followed by the pick list, the shortages and completion. A serial-tracked product is built one unit at a time with its own serial, unused by other builds. Then get_build shows its pick list and complete_build records it.",
 	rule: { scope: "builds:write", action: "builds.plan" },
 	annotations: writes({ destructive: false, idempotent: false }),
 	input: z.object({ ...buildFields, planned_for: date.optional() }),
@@ -186,7 +194,7 @@ const planBuild = tool({
 						qtyMilli: d.qty,
 						serial: d.serial || null,
 						options: optionsView(graph.parts.get(product.id)?.options ?? [], values.optionValues),
-						choices: choicesView(graph.parts, values.picks),
+						choices: choicesView(graph.parts, values.picks, values.components),
 						assembly: {
 							assemblyId: assembly.id,
 							code: assembly.code,
@@ -207,7 +215,7 @@ const completeBuild = tool({
 	name: "complete_build",
 	title: "Complete a build",
 	description:
-		"Records a planned or in-progress build as done, as the build page's pick list does: components are consumed from stock, the product is added, and the as-built record keeps every serial and frozen unit cost. Give one serial per unit of each serial-tracked component (get_build lists them under serials_to_scan; options tells which values when the build consumes the part in several). The values are those stored when the build was planned. Sub-assemblies (make parts) are taken from stock when there is enough, else built now; override per sub-assembly with sub_assemblies (by ref for every occurrence, or by the path get_build shows). Refused, with the reasons, when a serial is missing or repeated, a sub-assembly to build has no active assembly, or the product needs a serial. This writes the stock ledger: it cannot be undone.",
+		"Records a planned or in-progress build as done, as the build page's pick list does: components are consumed from stock, the product is added, and the as-built record keeps every serial and frozen unit cost. Give one serial per unit of each serial-tracked component (get_build lists them under serials_to_scan; options tells which values when the build consumes the part in several). The values and the parts chosen for each position of lines with alternatives are those stored when the build was planned. Sub-assemblies (make parts) are taken from stock when there is enough, else built now; override per sub-assembly with sub_assemblies (by ref for every occurrence, or by the path get_build shows). Refused, with the reasons, when a serial is missing or repeated, a sub-assembly to build has no active assembly, or the product needs a serial. This writes the stock ledger: it cannot be undone.",
 	rule: { scope: "builds:write", action: "builds.complete" },
 	annotations: writes({ destructive: true, idempotent: false }),
 	input: z.object({
@@ -228,11 +236,7 @@ const completeBuild = tool({
 			.array(
 				z.object({
 					ref: partRef.optional().describe("A make part of the assembly: applies to each place it appears."),
-					path: z
-						.string()
-						.regex(/^\d+(\/\d+)*$/)
-						.optional()
-						.describe("Or one place, by the path get_build shows."),
+					path: z.string().regex(PATH_PATTERN).optional().describe("Or one place, by the path get_build shows."),
 					mode: z
 						.enum(["stock", "build"])
 						.describe("stock: take it from stock; build: build it now from its assembly."),
@@ -252,7 +256,10 @@ const completeBuild = tool({
 		]);
 		const form: Record<string, string> = {};
 		// Every place a make part can appear (the assembly exploded with no stock: all built), to apply a choice by reference.
-		const everywhere = exploding(() => explode(graph, build.assemblyId, build.qtyMilli, { stock: new Map() }));
+		// The parts the build chose count: an alternative built now has a path of its own (D221).
+		const everywhere = exploding(() =>
+			explode(graph, build.assemblyId, build.qtyMilli, { stock: new Map(), components }),
+		);
 		const makePaths = [...walkTree(everywhere.tree)].filter((n) => n.part.kind === "make");
 		for (const choice of a.sub_assemblies) {
 			if (!choice.ref === !choice.path) throw new ToolError("Give either ref or path for each sub-assembly choice.");
@@ -332,7 +339,7 @@ const completeBuild = tool({
 				qtyMilli: build.qtyMilli,
 				serial: build.serial,
 				options: optionsView(options.get(part.id) ?? [], build.optionValues),
-				choices: choicesView(graph.parts, picks),
+				choices: choicesView(graph.parts, picks, components),
 				assembly: { assemblyId: assembly.id, code: assembly.code, revision: assembly.revision },
 			},
 			asBuilt: lines.map((l) => ({
@@ -352,7 +359,7 @@ const recordBuild = tool({
 	name: "record_build",
 	title: "Record a finished build",
 	description:
-		"Records a build that is already done, in one step: it is planned and completed now, in one change set, as the Record a finished build page does (for a print run recorded after the fact). Same inputs and checks as plan_build (options, choices included). Components are taken from stock, and sub-assemblies too when there are enough (the others are built now); machine time is recorded. Refused when a serial-tracked component needs serials (then plan_build and complete_build with the serials) or something blocks completion. This writes the stock ledger: it cannot be undone.",
+		"Records a build that is already done, in one step: it is planned and completed now, in one change set, as the Record a finished build page does (for a print run recorded after the fact). Same inputs and checks as plan_build (options and choices, parts per position included). Components are taken from stock, and sub-assemblies too when there are enough (the others are built now); machine time is recorded. Refused when a serial-tracked component needs serials (then plan_build and complete_build with the serials) or something blocks completion. This writes the stock ledger: it cannot be undone.",
 	rule: { scope: "builds:write", action: "builds.complete" },
 	annotations: writes({ destructive: true, idempotent: false }),
 	input: z.object(buildFields),
@@ -419,7 +426,7 @@ const recordBuild = tool({
 						qtyMilli: build.qtyMilli,
 						serial: build.serial,
 						options: optionsView(options.get(product.id) ?? [], optionValues),
-						choices: choicesView(graph.parts, picks),
+						choices: choicesView(graph.parts, picks, components),
 						assembly: {
 							assemblyId: assembly.id,
 							code: assembly.code,

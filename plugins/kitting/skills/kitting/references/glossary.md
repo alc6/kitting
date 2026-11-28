@@ -12,6 +12,7 @@ Use the user's words, and map them to Kitting's. The tools and their fields are 
 | option (colour, size) | option (couleur, taille) | `options` of a part: an option name (`Colour`) with values; defined in the app |
 | option value | valeur d'option, valeur | one of an option's values (`white`); a part's stock is counted per values; `{"Colour": "white"}` |
 | follows the build / fixed / chosen when planned | suit la fabrication / fixée / choisie au lancement | a recipe line's rule per option: default, `fixed`, `choose` |
+| alternatives (of a recipe line) | alternatives | `alternatives` of a line: the parts that may take its component's place; a build gives the part of each position in `choices` (`parts`) |
 | revision | indice, révision | `Rev1`, `Rev2`... of a variant; `draft`, `active` or `archived` |
 | draft | brouillon | not used by builds until `activate_assembly` |
 | activate | activer, mettre en vigueur | `activate_assembly`: this revision becomes the one builds use |
