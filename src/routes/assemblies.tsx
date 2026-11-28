@@ -5,8 +5,12 @@ import type { Child } from "hono/jsx";
 import { z } from "zod";
 import { ASSEMBLY_STATUSES, type Assembly, assemblies, assemblyLines, type Part, parts } from "../db/schema";
 import {
+	ALTERNATIVES_QTY_VARS,
 	activateStatements,
 	addAssemblyLineStatements,
+	alternativeError,
+	alternativesQtyError,
+	alternativesQtyOk,
 	archivedAssemblyCycles,
 	assemblyInput,
 	assemblyLabel,
@@ -32,6 +36,7 @@ import {
 	readLineOptions,
 	reorderAssemblyLinesStatements,
 	setAssemblyStatusStatement,
+	setLineAlternativesStatements,
 	setProductionStatement,
 	updateAssemblyLineOptionsStatements,
 	updateAssemblyLineQtyStatements,
@@ -566,6 +571,8 @@ function LinesEditor(props: {
 	options: { ref: string; name: string }[];
 	/** The options of each component part (D183), for the lines' rules (D186). */
 	componentOptions: Map<number, OptionDef[]>;
+	/** The alternatives of each line (D219), by line id. */
+	alternatives: Map<number, { id: number; ref: string; name: string }[]>;
 	values: FormValues;
 	errors: FormErrors;
 }) {
@@ -655,6 +662,12 @@ function LinesEditor(props: {
 												options={props.componentOptions.get(l.partId) ?? []}
 												line={l}
 												action={editable ? `${lineUrl}/options` : null}
+												hx={hx}
+											/>
+											<LineAlternatives
+												line={l}
+												alternatives={props.alternatives.get(l.id) ?? []}
+												lineUrl={editable ? lineUrl : null}
 												hx={hx}
 											/>
 										</TableCell>
@@ -874,6 +887,95 @@ function LineOptions(props: {
 			))}
 			<Button variant="ghost" size="icon-sm" icon={icons.save} aria-label={t.common.save} title={t.common.save} />
 		</form>
+	);
+}
+
+/**
+ * A line's alternatives (D219), under its component: a muted list of the parts that may take its place in a build. When
+ * the line is editable each has a remove button, and "Add an alternative" opens a form (a <details>, so rows stay compact
+ * and it works without JavaScript) when the quantity allows alternatives. The part pickers of all lines share the dialog
+ * of the add-line form.
+ */
+function LineAlternatives(props: {
+	line: Pick<LineRow, "id" | "ref" | "qtyMilli">;
+	alternatives: { id: number; ref: string; name: string }[];
+	lineUrl: string | null;
+	hx: Record<string, string>;
+}) {
+	const { t } = useApp();
+	const { alternatives, lineUrl } = props;
+	if (!lineUrl) {
+		if (alternatives.length === 0) return null;
+		return (
+			<div class="mt-1 text-xs text-muted-foreground">
+				{t.assemblies.alternatives}:{" "}
+				{alternatives.map((a, i) => (
+					<>
+						{i > 0 ? ", " : null}
+						<a href={`/parts/${a.id}`} title={a.name}>
+							{a.ref}
+						</a>
+					</>
+				))}
+			</div>
+		);
+	}
+	const canAdd = alternativesQtyOk(props.line.qtyMilli);
+	if (alternatives.length === 0 && !canAdd) return null;
+	return (
+		<div class="mt-1.5 flex flex-col gap-1 text-xs text-muted-foreground">
+			{alternatives.length > 0 ? (
+				<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+					<span>{t.assemblies.alternatives}:</span>
+					{alternatives.map((a) => (
+						<span class="inline-flex items-center">
+							<a href={`/parts/${a.id}`} title={a.name}>
+								{a.ref}
+							</a>
+							<LineActionForm
+								action={`${lineUrl}/alternatives/${a.id}/delete`}
+								hx={props.hx}
+								icon={icons.x}
+								label={`${t.assemblies.removeAlternative} ${a.ref}`}
+							/>
+						</span>
+					))}
+				</div>
+			) : null}
+			{canAdd ? (
+				<details>
+					<summary class="w-fit cursor-pointer select-none hover:text-foreground">
+						{t.assemblies.addAlternative}
+					</summary>
+					<form
+						method="post"
+						action={`${lineUrl}/alternatives`}
+						class="mt-1.5 flex items-center gap-2"
+						hx-post={`${lineUrl}/alternatives`}
+						{...props.hx}
+					>
+						<PartPicker
+							name="alternative"
+							label={`${t.assemblies.addAlternative} ${props.line.ref}`}
+							placeholder={t.assemblies.componentHint}
+							listId="part-refs"
+							options={[]}
+							required
+							values={{}}
+							errors={{}}
+							repeated={{ id: `f-alternative-${props.line.id}`, dialog: "component" }}
+						/>
+						<Button
+							variant="outline"
+							size="icon"
+							icon={icons.plus}
+							aria-label={`${t.assemblies.addAlternative} ${props.line.ref}`}
+							title={t.assemblies.addAlternative}
+						/>
+					</form>
+				</details>
+			) : null}
+		</div>
 	);
 }
 
@@ -1188,7 +1290,16 @@ async function renderEditor(
 		<>
 			<AssemblyHeader assembly={assembly} part={part} tab="editor" pricing={assemblyPricing(part, assembly, calc)} />
 			<Flash ok={c.req.query("ok")} message={c.req.query("ok") === "activated" ? t.assemblies.activated : undefined} />
-			{c.req.query("err") ? <Alert variant="destructive">{errorText(t, c.req.query("err") ?? "")}</Alert> : null}
+			{c.req.query("err") ? (
+				<Alert variant="destructive">
+					{errorText(t, c.req.query("err") ?? "", {
+						ref: c.req.query("ref") ?? "",
+						parent: c.req.query("parent") ?? "",
+						unit: c.req.query("unit") ?? "",
+						...ALTERNATIVES_QTY_VARS,
+					})}
+				</Alert>
+			) : null}
 			<LinesEditor
 				assembly={assembly}
 				part={part}
@@ -1206,6 +1317,17 @@ async function renderEditor(
 				}}
 				options={options.filter((o) => o.id !== part.id)}
 				componentOptions={new Map(lines.map((l) => [l.partId, graph.parts.get(l.partId)?.options ?? []]))}
+				alternatives={
+					new Map(
+						lines.map((l) => [
+							l.id,
+							idsOf(l.alternativePartIds).flatMap((id) => {
+								const p = graph.parts.get(id);
+								return p ? [{ id, ref: p.ref, name: p.name }] : [];
+							}),
+						]),
+					)
+				}
 				values={form.values}
 				errors={translateErrors(c, form.errors, form.vars)}
 			/>
@@ -1346,6 +1468,9 @@ assemblyRoutes.post("/:id/lines/:lineId", requirePermission("assemblies.edit"), 
 	const comp = (await c.var.db.select().from(parts).where(eq(parts.id, data.line.componentPartId)).limit(1))[0];
 	if (comp?.trackSerial && qty % MILLI !== 0)
 		return c.redirect(`/assemblies/${data.assembly.id}?err=serial_whole_qty`, 303);
+	// A line with alternatives takes a whole quantity of 1..MAX_SLOTS units (D219).
+	const qtyProblem = alternativesQtyError(data.line.alternativePartIds !== null, qty);
+	if (qtyProblem) return c.redirect(`/assemblies/${data.assembly.id}?err=${qtyProblem}`, 303);
 	await saveChanges(
 		c,
 		fmt(c.var.t.history.summaries.assemblyLineQty, {
@@ -1382,6 +1507,83 @@ assemblyRoutes.post("/:id/lines/:lineId/options", requirePermission("assemblies.
 	);
 	return c.redirect(`/assemblies/${data.assembly.id}`, 303);
 });
+
+/** The redirect to the editor for a refused alternative: the error key and what its message names (D219). */
+function alternativeRefusal(assemblyId: number, problem: { key: string; vars: Record<string, string> }) {
+	const query = new URLSearchParams({ err: problem.key });
+	for (const k of ["ref", "parent", "unit"]) if (problem.vars[k]) query.set(k, problem.vars[k]);
+	return `/assemblies/${assemblyId}?${query.toString()}`;
+}
+
+assemblyRoutes.post("/:id/lines/:lineId/alternatives", requirePermission("assemblies.edit"), async (c) => {
+	const data = await editableLine(c);
+	if (!data) return notFound(c);
+	const { assembly, part, line } = data;
+	if (assembly.status === "archived") return c.redirect(`/assemblies/${assembly.id}?err=assembly_archived`, 303);
+	const db = c.var.db;
+	const body = await c.req.parseBody();
+	const raw = typeof body.alternative === "string" ? body.alternative : "";
+	const ref = raw.split(/\s+[—·-]\s+/)[0]?.trim() ?? "";
+	const comp = (await db.select().from(parts).where(eq(parts.id, line.componentPartId)).limit(1))[0];
+	if (!comp) return notFound(c);
+	const candidate = ref ? (await db.select().from(parts).where(eq(parts.ref, ref)).limit(1))[0] : undefined;
+	const listed = idsOf(line.alternativePartIds);
+	const problem = await alternativeError(
+		db,
+		part,
+		{ component: comp, qtyMilli: line.qtyMilli, alternativeIds: listed },
+		candidate,
+		ref,
+	);
+	if (problem || !candidate)
+		return c.redirect(alternativeRefusal(assembly.id, problem ?? { key: "invalid", vars: {} }), 303);
+	await saveChanges(
+		c,
+		fmt(c.var.t.history.summaries.assemblyAlternativeAdd, {
+			alternative: candidate.ref,
+			ref: comp.ref,
+			assembly: assemblyLabel(part.ref, assembly),
+		}),
+		setLineAlternativesStatements(db, assembly.id, line.id, [...listed, candidate.id], c.var.user, nowIso()),
+	);
+	return c.redirect(`/assemblies/${assembly.id}`, 303);
+});
+
+assemblyRoutes.post(
+	"/:id/lines/:lineId/alternatives/:partId/delete",
+	requirePermission("assemblies.edit"),
+	async (c) => {
+		const data = await editableLine(c);
+		if (!data) return notFound(c);
+		const { assembly, part, line } = data;
+		if (assembly.status === "archived") return c.redirect(`/assemblies/${assembly.id}?err=assembly_archived`, 303);
+		const db = c.var.db;
+		const partId = idParam(c, "partId");
+		const listed = idsOf(line.alternativePartIds);
+		if (!partId || !listed.includes(partId)) return notFound(c);
+		const [comp, removed] = await Promise.all([
+			db.select().from(parts).where(eq(parts.id, line.componentPartId)).limit(1),
+			db.select().from(parts).where(eq(parts.id, partId)).limit(1),
+		]);
+		await saveChanges(
+			c,
+			fmt(c.var.t.history.summaries.assemblyAlternativeRemove, {
+				alternative: removed[0]?.ref ?? "",
+				ref: comp[0]?.ref ?? "",
+				assembly: assemblyLabel(part.ref, assembly),
+			}),
+			setLineAlternativesStatements(
+				db,
+				assembly.id,
+				line.id,
+				listed.filter((id) => id !== partId),
+				c.var.user,
+				nowIso(),
+			),
+		);
+		return c.redirect(`/assemblies/${assembly.id}`, 303);
+	},
+);
 
 assemblyRoutes.post("/:id/lines/:lineId/delete", requirePermission("assemblies.edit"), async (c) => {
 	const data = await editableLine(c);
@@ -1652,6 +1854,11 @@ function TreeNode(props: { node: ExplodedNode; calc: CostCalculator; refs: Map<n
 					))}
 					{n.mode === "missing_assembly" ? (
 						<Badge variant="warning">{t.assemblies.modes.missing_assembly}</Badge>
+					) : null}
+					{n.alternatives.length > 0 ? (
+						<span class="text-xs text-muted-foreground">
+							{t.assemblies.alternatives}: {n.alternatives.map((a) => a.ref).join(", ")}
+						</span>
 					) : null}
 				</span>
 			</span>

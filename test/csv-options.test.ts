@@ -380,11 +380,11 @@ describe("assemblies.csv options column", () => {
 		expect(actions(same)).toEqual(["unchanged"]);
 	});
 
-	it("puts the column last in the template, so existing positions stay", async () => {
+	it("puts the newest columns last in the template, so existing positions stay", async () => {
 		await setup();
 		const template = await (await request("/import/assemblies/template.csv")).text();
 		expect(template.split(/\r?\n/)[0]).toBe(
-			"parent_ref,code,revision,status,sale_price,batch_qty,machine,machine_minutes,component_ref,qty,notes,options",
+			"parent_ref,code,revision,status,sale_price,batch_qty,machine,machine_minutes,component_ref,qty,notes,options,alternatives",
 		);
 	});
 });

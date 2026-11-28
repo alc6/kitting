@@ -38,7 +38,31 @@ export type GraphLine = {
 	fixedValueIds: number[];
 	/** The options of its component chosen when a build is planned (D187); every other option follows the build. */
 	chosenOptionIds: number[];
+	/** Parts that may take the component's place, in the order shown (D219). Only known parts, never the component. */
+	alternativeIds: number[];
 };
+
+/** Most positions a line with alternatives may have: each unit of its quantity is one (D219). */
+export const MAX_SLOTS = 24;
+
+/**
+ * The path of a node (D221): line ids from the root, each followed by `-<partId>` when the node is an alternative a
+ * build chose, e.g. "12/40-77/41". One pattern for every place that reads a path (forms, MCP).
+ */
+export const PATH_PATTERN = /^\d+(-\d+)?(\/\d+(-\d+)?)*$/;
+
+/** How many positions a line has, 0 when it takes no alternatives: it lists some and its quantity is 1..MAX_SLOTS units. */
+export function slotCount(line: Pick<GraphLine, "qtyMilli" | "alternativeIds">): number {
+	if (line.alternativeIds.length === 0 || line.qtyMilli % MILLI !== 0) return 0;
+	const n = line.qtyMilli / MILLI;
+	return n >= 1 && n <= MAX_SLOTS ? n : 0;
+}
+
+/** The parts a position of a line may take: its component first, then its alternatives (D219). */
+export const candidateIds = (line: Pick<GraphLine, "componentPartId" | "alternativeIds">): number[] => [
+	line.componentPartId,
+	...line.alternativeIds,
+];
 
 /** A machine type and its hourly rate (null = unknown), D147. */
 export type GraphMachineType = { id: number; name: string; rateCents: number | null };
@@ -66,8 +90,8 @@ export type AssemblyGraph = {
 type AssemblyInput = Omit<GraphAssembly, "lines" | "batchMilli" | "machineTypeId" | "machineMinutes"> &
 	Partial<Pick<GraphAssembly, "batchMilli" | "machineTypeId" | "machineMinutes">>;
 type PartInput = Omit<GraphPart, "options"> & Partial<Pick<GraphPart, "options">>;
-type LineInput = Omit<GraphLine, "fixedValueIds" | "chosenOptionIds"> &
-	Partial<Pick<GraphLine, "fixedValueIds" | "chosenOptionIds">> & { assemblyId: number };
+type LineInput = Omit<GraphLine, "fixedValueIds" | "chosenOptionIds" | "alternativeIds"> &
+	Partial<Pick<GraphLine, "fixedValueIds" | "chosenOptionIds" | "alternativeIds">> & { assemblyId: number };
 
 export function buildGraph(
 	parts: PartInput[],
@@ -94,6 +118,10 @@ export function buildGraph(
 			...l,
 			fixedValueIds: l.fixedValueIds ?? [],
 			chosenOptionIds: l.chosenOptionIds ?? [],
+			// Ids that name no part and the component itself are dropped (an undo may delete a part, D219).
+			alternativeIds: [...new Set(l.alternativeIds ?? [])].filter(
+				(id) => id !== l.componentPartId && graph.parts.has(id),
+			),
 		});
 	for (const b of graph.assemblies.values()) b.lines.sort((x, y) => x.position - y.position || x.id - y.id);
 	return graph;
@@ -148,6 +176,10 @@ export type ExplodedNode = {
 	toBuildMilli: number;
 	assemblyId: number | null;
 	notes: string;
+	/** The positions of the line this node fills, 1-based (D221); empty for a line without alternatives. */
+	slots: number[];
+	/** The other parts that may take this node's place on its line (D219), for display; empty otherwise. */
+	alternatives: GraphPart[];
 	/** The values of the part's options here (D185), null without options. */
 	optionValues: OptionKey;
 	/** Values the build asks for that the part does not come in: its default stands in, and the build is blocked. */
@@ -200,6 +232,11 @@ export type ExplodeOptions = {
 	values?: number[];
 	/** Values chosen when the build was planned, per component part, for the options its lines leave to it (D187). */
 	picks?: Map<number, number[]>;
+	/**
+	 * The part a build put in each position of the lines that list alternatives, per component part (D220, D221). A
+	 * missing position, or a part the line does not accept, takes the component.
+	 */
+	components?: Map<number, number[]>;
 };
 
 export const MAX_DEPTH = 32;
@@ -341,11 +378,15 @@ export function explode(
 		}
 		const nextStack = [...stack, b.parentPartId];
 		addMachine(b, units);
-		return b.lines.map((line) => {
-			const part = graph.parts.get(line.componentPartId);
-			if (!part) throw new Error(`Unknown part ${line.componentPartId}`);
-			const path = prefix ? `${prefix}/${line.id}` : String(line.id);
-			const need = lineNeed(line, units, b.batchMilli, part);
+		const nodeOf = (
+			line: GraphLine,
+			part: GraphPart,
+			perParentMilli: number,
+			slots: number[],
+			alternatives: GraphPart[],
+			path: string,
+		): ExplodedNode => {
+			const need = lineNeed({ qtyMilli: perParentMilli }, units, b.batchMilli, part);
 			const { ids, missing } = resolveValues(part, line, context, opts.picks);
 			const optionValues = keyOf(ids);
 			const missingValue = missing[0] ?? null;
@@ -355,7 +396,7 @@ export function explode(
 				lineId: line.id,
 				part,
 				depth,
-				perParentMilli: line.qtyMilli,
+				perParentMilli,
 				parentBatchMilli: b.batchMilli,
 				qtyMilli: need,
 				mode: "buy",
@@ -363,6 +404,8 @@ export function explode(
 				toBuildMilli: 0,
 				assemblyId: null,
 				notes: line.notes,
+				slots,
+				alternatives,
 				optionValues,
 				missingValues: missing,
 				children: [],
@@ -413,6 +456,41 @@ export function explode(
 				}
 			}
 			return node;
+		};
+
+		return b.lines.flatMap((line) => {
+			const component = graph.parts.get(line.componentPartId);
+			if (!component) throw new Error(`Unknown part ${line.componentPartId}`);
+			const path = prefix ? `${prefix}/${line.id}` : String(line.id);
+			const n = slotCount(line);
+			if (n === 0) return [nodeOf(line, component, line.qtyMilli, [], [], path)];
+			// A line with alternatives: one node per distinct part its positions hold, in the order first met (D221).
+			const candidates = candidateIds(line);
+			const chosen = opts.components?.get(line.componentPartId) ?? [];
+			const byPart = new Map<number, number[]>();
+			for (let i = 0; i < n; i++) {
+				const wanted = chosen[i];
+				const id = wanted !== undefined && candidates.includes(wanted) ? wanted : line.componentPartId;
+				byPart.set(id, [...(byPart.get(id) ?? []), i + 1]);
+			}
+			const candidateParts = candidates.flatMap((id) => {
+				const p = graph.parts.get(id);
+				return p ? [p] : [];
+			});
+			return [...byPart].flatMap(([id, slots]) => {
+				const part = graph.parts.get(id);
+				if (!part) return [];
+				return [
+					nodeOf(
+						line,
+						part,
+						slots.length * MILLI,
+						slots,
+						candidateParts.filter((p) => p.id !== id),
+						id === line.componentPartId ? path : `${path}-${id}`,
+					),
+				];
+			});
 		});
 	};
 
@@ -461,11 +539,16 @@ export type Cost = {
 	missingMachines?: number[];
 };
 
+/** The lowest and highest unit cost a recipe may reach, given what its lines accept (D222), in millicents. */
+export type CostRange = { minMillicents: number; maxMillicents: number; incomplete: boolean };
+
 export const centsOf = (millicents: number): number => roundDiv(millicents, MILLI);
 
 export class CostCalculator {
 	private memo = new Map<number, Cost>();
 	private inProgress = new Set<number>();
+	private rangeMemo = new Map<number, CostRange>();
+	private rangeInProgress = new Set<number>();
 	constructor(private readonly graph: AssemblyGraph) {}
 
 	/**
@@ -544,6 +627,60 @@ export class CostCalculator {
 		return { millicents: machineMillicents(rate, minutesMilli), incomplete: false, missing: [] };
 	}
 
+	/**
+	 * The lowest and highest unit cost of one unit of an assembly's parent (D222): per line with alternatives, every
+	 * position takes the cheapest (or the dearest) of the component and its alternatives, each at its own range, through
+	 * kits and sub-assemblies. Other lines use their component's range; machine time and the batch as in `assembly()`.
+	 * A candidate whose cost is unknown makes the range incomplete and is left out of it while another candidate is known.
+	 */
+	costRange(assemblyId: number): CostRange {
+		const cached = this.rangeMemo.get(assemblyId);
+		if (cached) return cached;
+		const assembly = this.graph.assemblies.get(assemblyId);
+		if (!assembly) return { minMillicents: 0, maxMillicents: 0, incomplete: true };
+		let min = 0;
+		let max = 0;
+		let incomplete = false;
+		for (const line of assembly.lines) {
+			const ranges = (slotCount(line) > 0 ? candidateIds(line) : [line.componentPartId]).map((id) =>
+				this.partRange(id),
+			);
+			const known = ranges.filter((r) => !r.incomplete);
+			const pool = known.length ? known : ranges;
+			min += roundDiv(line.qtyMilli * Math.min(...pool.map((r) => r.minMillicents)), MILLI);
+			max += roundDiv(line.qtyMilli * Math.max(...pool.map((r) => r.maxMillicents)), MILLI);
+			if (ranges.some((r) => r.incomplete)) incomplete = true;
+		}
+		const machine = this.machineBatch(assembly);
+		if (machine) {
+			min += machine.millicents;
+			max += machine.millicents;
+			if (machine.incomplete) incomplete = true;
+		}
+		const range: CostRange = {
+			minMillicents: mulDivRound(min, MILLI, assembly.batchMilli),
+			maxMillicents: mulDivRound(max, MILLI, assembly.batchMilli),
+			incomplete,
+		};
+		this.rangeMemo.set(assemblyId, range);
+		return range;
+	}
+
+	/** The range of a part's unit cost: its default assembly's, else its standard cost as both ends (as `part()`). */
+	private partRange(partId: number): CostRange {
+		const part = this.graph.parts.get(partId);
+		if (!part || this.rangeInProgress.has(partId)) return { minMillicents: 0, maxMillicents: 0, incomplete: true };
+		const assembly = part.kind === "make" || part.kind === "kit" ? defaultAssembly(this.graph, part.id) : undefined;
+		if (!assembly) {
+			const c = this.part(partId);
+			return { minMillicents: c.millicents, maxMillicents: c.millicents, incomplete: c.incomplete };
+		}
+		this.rangeInProgress.add(partId);
+		const range = this.costRange(assembly.id);
+		this.rangeInProgress.delete(partId);
+		return range;
+	}
+
 	/** Extended cost of a quantity of a part, in millicents. */
 	extended(partId: number, qtyMilli: number): number {
 		return roundDiv(qtyMilli * this.part(partId).millicents, MILLI);
@@ -559,7 +696,8 @@ export function findCycle(graph: AssemblyGraph): string[] | null {
 	for (const b of graph.assemblies.values()) {
 		if (b.status === "archived") continue;
 		const set = children.get(b.parentPartId) ?? new Set<number>();
-		for (const l of b.lines) set.add(l.componentPartId);
+		// Alternatives are children too: a build may take them (D219).
+		for (const l of b.lines) for (const id of candidateIds(l)) set.add(id);
 		children.set(b.parentPartId, set);
 	}
 	const state = new Map<number, 1 | 2>(); // 1 = on stack, 2 = done

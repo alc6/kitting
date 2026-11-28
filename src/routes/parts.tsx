@@ -46,6 +46,7 @@ import {
 	deletePartStatement,
 	getPart,
 	listParts,
+	namedInComponentChoices,
 	offerFormStatements,
 	onHandOf,
 	partToForm,
@@ -1640,6 +1641,17 @@ function HowItsMade(props: { part: Part; summary: Awaited<ReturnType<typeof part
 													<span class="text-muted-foreground">{l.part.name}</span>
 												</div>
 												{l.notes ? <div class="text-xs text-muted-foreground">{l.notes}</div> : null}
+												{l.alternatives.length > 0 ? (
+													<div class="text-xs text-muted-foreground">
+														{t.assemblies.alternatives}:{" "}
+														{l.alternatives.map((a, i) => (
+															<>
+																{i > 0 ? ", " : null}
+																<a href={`/parts/${a.id}`}>{a.ref}</a>
+															</>
+														))}
+													</div>
+												) : null}
 											</TableCell>
 											<TableCell>
 												<KindBadge kind={l.part.kind} />
@@ -2659,6 +2671,8 @@ partRoutes.post("/:id/delete", requirePermission("parts.delete"), async (c) => {
 	const id = idParam(c);
 	const part = id ? await getPart(c.var.db, id) : undefined;
 	if (!part) return notFound(c);
+	// A part named as an alternative has no foreign key to refuse its deletion (D219).
+	if (await namedInComponentChoices(c.var.db, part.id)) return c.redirect(`/parts/${part.id}?err=in_use`, 303);
 	const bucket = imagesBucket(c.env);
 	try {
 		// The image file is deleted below: undoing would bring back a part pointing at nothing (D111).

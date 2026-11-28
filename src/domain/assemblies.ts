@@ -25,9 +25,10 @@ import {
 	type GraphAssembly,
 	type GraphMachineType,
 	type GraphPart,
+	MAX_SLOTS,
 } from "./assembly-graph";
 import { copyFilesStatement } from "./files";
-import { idsOf, keyOf, type OptionDef } from "./option-keys";
+import { idList, idsOf, keyOf, type OptionDef } from "./option-keys";
 import { loadOptions } from "./options";
 import { priceRecordStatement } from "./prices";
 
@@ -147,6 +148,7 @@ export async function loadGraph(db: Db): Promise<AssemblyGraph> {
 				notes: assemblyLines.notes,
 				fixed: assemblyLines.fixedOptionValues,
 				chosen: assemblyLines.chosenOptionIds,
+				alternatives: assemblyLines.alternativePartIds,
 			})
 			.from(assemblyLines),
 		db
@@ -157,7 +159,12 @@ export async function loadGraph(db: Db): Promise<AssemblyGraph> {
 	return buildGraph(
 		p.map((part) => ({ ...part, options: options.get(part.id) ?? [] })),
 		b,
-		l.map(({ fixed, chosen, ...line }) => ({ ...line, fixedValueIds: idsOf(fixed), chosenOptionIds: idsOf(chosen) })),
+		l.map(({ fixed, chosen, alternatives, ...line }) => ({
+			...line,
+			fixedValueIds: idsOf(fixed),
+			chosenOptionIds: idsOf(chosen),
+			alternativeIds: idsOf(alternatives),
+		})),
 		m,
 	);
 }
@@ -217,6 +224,7 @@ export async function getAssemblyLines(db: Db, assemblyId: number) {
 			notes: assemblyLines.notes,
 			fixedOptionValues: assemblyLines.fixedOptionValues,
 			chosenOptionIds: assemblyLines.chosenOptionIds,
+			alternativePartIds: assemblyLines.alternativePartIds,
 			partId: parts.id,
 			ref: parts.ref,
 			name: parts.name,
@@ -240,6 +248,18 @@ export async function findAssembly(db: Db, parentPartId: number, code: string, r
 }
 
 /**
+ * Every part a line may take, one row each (D219): the components, and the alternatives listed in a line's text list
+ * (`json_each` over its ids). A build may take either, so where-used and the cycle checks read both.
+ */
+const LINE_PARTS = sql.raw(`line_parts(assembly_id, part_id, qty_milli) AS (
+	SELECT assembly_id, component_part_id, qty_milli FROM assembly_lines
+	UNION ALL
+	SELECT l.assembly_id, CAST(j.value AS INTEGER), l.qty_milli
+	FROM assembly_lines l, json_each('[' || l.alternative_part_ids || ']') j
+	WHERE l.alternative_part_ids IS NOT NULL
+)`);
+
+/**
  * True when adding `componentPartId` under `parentPartId` would create a cycle: the
  * component is the parent itself, or the parent is reachable from the component through
  * draft or active assemblies (recursive CTE).
@@ -247,16 +267,29 @@ export async function findAssembly(db: Db, parentPartId: number, code: string, r
 export async function wouldCreateCycle(db: Db, parentPartId: number, componentPartId: number): Promise<boolean> {
 	if (parentPartId === componentPartId) return true;
 	const rows = await db.all<{ hit: number }>(sql`
-		WITH RECURSIVE down(part_id) AS (
+		WITH RECURSIVE ${LINE_PARTS},
+		down(part_id) AS (
 			SELECT ${componentPartId}
 			UNION
-			SELECT l.component_part_id
+			SELECT l.part_id
 			FROM down d
 			JOIN assemblies b ON b.parent_part_id = d.part_id AND b.status != 'archived'
-			JOIN assembly_lines l ON l.assembly_id = b.id
+			JOIN line_parts l ON l.assembly_id = b.id
 		)
 		SELECT 1 AS hit FROM down WHERE part_id = ${parentPartId} LIMIT 1`);
 	return rows.length > 0;
+}
+
+/** True when a line, its component or one of its alternatives, would create a cycle under `parentPartId` (D219). */
+async function lineCreatesCycle(
+	db: Db,
+	parentPartId: number,
+	line: { partId: number; alternativePartIds: string | null },
+): Promise<boolean> {
+	for (const id of [line.partId, ...idsOf(line.alternativePartIds)]) {
+		if (await wouldCreateCycle(db, parentPartId, id)) return true;
+	}
+	return false;
 }
 
 /**
@@ -277,7 +310,7 @@ export async function newAssemblyErrors(
 	if (d.copyFrom && parent) {
 		// Copying lines from another parent's assembly must not create a cycle.
 		for (const line of await getAssemblyLines(db, d.copyFrom)) {
-			if (await wouldCreateCycle(db, parent.id, line.partId)) {
+			if (await lineCreatesCycle(db, parent.id, line)) {
 				errors.copy_from = "assembly_cycle";
 				break;
 			}
@@ -305,6 +338,44 @@ export async function componentError(
 	return null;
 }
 
+/** True when a line of this quantity may list alternatives: a whole number of units, 1 to MAX_SLOTS (D219). */
+export const alternativesQtyOk = (qtyMilli: number): boolean =>
+	qtyMilli % MILLI === 0 && qtyMilli >= MILLI && qtyMilli <= MAX_SLOTS * MILLI;
+
+/** `alternatives_whole_qty` when a line that has alternatives would get a quantity they cannot take, else null. */
+export function alternativesQtyError(hasAlternatives: boolean, qtyMilli: number): string | null {
+	return hasAlternatives && !alternativesQtyOk(qtyMilli) ? "alternatives_whole_qty" : null;
+}
+
+/** The variables of an error key, for its message (`alternatives_whole_qty` names the limit). */
+export const ALTERNATIVES_QTY_VARS = { max: String(MAX_SLOTS) };
+
+export type AlternativeProblem = { key: string; vars: Record<string, string> };
+
+/**
+ * Why `candidate` (looked up from `ref`) cannot be added to the alternatives of a line (D219), or null: the line's
+ * quantity must allow alternatives; the part must be known, not archived, not the component, not listed yet, in the
+ * component's unit, serial-trackable in that quantity, and must not close a cycle under the assembly's part.
+ */
+export async function alternativeError(
+	db: Db,
+	parent: Pick<Part, "id" | "ref">,
+	line: { component: Pick<Part, "id" | "unit">; qtyMilli: number; alternativeIds: number[] },
+	candidate: Pick<Part, "id" | "ref" | "archived" | "trackSerial" | "unit"> | undefined,
+	ref: string,
+): Promise<AlternativeProblem | null> {
+	if (!alternativesQtyOk(line.qtyMilli)) return { key: "alternatives_whole_qty", vars: ALTERNATIVES_QTY_VARS };
+	if (!candidate) return { key: "unknown_part", vars: { ref } };
+	if (candidate.archived) return { key: "archived_part", vars: {} };
+	if (candidate.id === line.component.id) return { key: "alternative_same_part", vars: {} };
+	if (line.alternativeIds.includes(candidate.id)) return { key: "alternative_duplicate", vars: {} };
+	if (candidate.unit !== line.component.unit) return { key: "alternative_unit", vars: { unit: line.component.unit } };
+	if (candidate.trackSerial && line.qtyMilli % MILLI !== 0) return { key: "serial_whole_qty", vars: {} };
+	if (await wouldCreateCycle(db, parent.id, candidate.id))
+		return { key: "assembly_cycle", vars: { ref: candidate.ref, parent: parent.ref } };
+	return null;
+}
+
 /** Whether an archived assembly would close a cycle if it counted again (activated or set back to draft). */
 export async function archivedAssemblyCycles(
 	db: Db,
@@ -313,7 +384,7 @@ export async function archivedAssemblyCycles(
 	if (assembly.status !== "archived") return false;
 	// An archived assembly may predate newer assemblies: its lines are checked again.
 	for (const line of await getAssemblyLines(db, assembly.id)) {
-		if (await wouldCreateCycle(db, assembly.parentPartId, line.partId)) return true;
+		if (await lineCreatesCycle(db, assembly.parentPartId, line)) return true;
 	}
 	return false;
 }
@@ -351,15 +422,16 @@ export async function whereUsed(db: Db, partId: number): Promise<WhereUsedRow[]>
 		parent_name: string;
 		via_ref: string;
 	}>(sql`
-		WITH RECURSIVE used(assembly_id, parent_part_id, via_part_id, qty_milli, depth) AS (
-			SELECT b.id, b.parent_part_id, l.component_part_id, l.qty_milli, 1
-			FROM assembly_lines l
+		WITH RECURSIVE ${LINE_PARTS},
+		used(assembly_id, parent_part_id, via_part_id, qty_milli, depth) AS (
+			SELECT b.id, b.parent_part_id, l.part_id, l.qty_milli, 1
+			FROM line_parts l
 			JOIN assemblies b ON b.id = l.assembly_id AND b.status != 'archived'
-			WHERE l.component_part_id = ${partId}
+			WHERE l.part_id = ${partId}
 			UNION
-			SELECT b.id, b.parent_part_id, l.component_part_id, l.qty_milli, u.depth + 1
+			SELECT b.id, b.parent_part_id, l.part_id, l.qty_milli, u.depth + 1
 			FROM used u
-			JOIN assembly_lines l ON l.component_part_id = u.parent_part_id
+			JOIN line_parts l ON l.part_id = u.parent_part_id
 			JOIN assemblies b ON b.id = l.assembly_id AND b.status != 'archived'
 			WHERE u.depth < 32
 		)
@@ -497,7 +569,7 @@ export function createAssemblyStatements(
 		stmts.push(
 			db.insert(assemblyLines).select(sql`
 				SELECT NULL, ${created}, component_part_id, qty_milli, position, notes, ${now}, ${now}, ${user}, ${user},
-					fixed_option_values, chosen_option_ids
+					fixed_option_values, chosen_option_ids, alternative_part_ids
 				FROM assembly_lines WHERE assembly_id = ${sourceAssemblyId}`),
 			// The files go with the revision they describe: same objects, only the rows are copied (D164).
 			copyFilesStatement(db, b, sourceAssemblyId, user, now),
@@ -515,7 +587,7 @@ function touchAssemblyStatement(db: Db, assemblyId: number, user: string, now: s
 export function addAssemblyLineStatements(
 	db: Db,
 	assemblyId: number,
-	line: { componentPartId: number; qtyMilli: number; notes: string },
+	line: { componentPartId: number; qtyMilli: number; notes: string; alternativeIds?: number[] },
 	user: string,
 	now: string,
 ): Statement[] {
@@ -525,6 +597,7 @@ export function addAssemblyLineStatements(
 			componentPartId: line.componentPartId,
 			qtyMilli: line.qtyMilli,
 			notes: line.notes,
+			alternativePartIds: idList(line.alternativeIds ?? []),
 			position: sql`(SELECT COALESCE(MAX(position), 0) + 1 FROM assembly_lines WHERE assembly_id = ${assemblyId})`,
 			createdBy: user,
 			updatedBy: user,
@@ -594,6 +667,24 @@ export function updateAssemblyLineOptionsStatements(
 	];
 }
 
+/** Sets the alternatives of a line, in the order given (an empty list clears them), D219. */
+export function setLineAlternativesStatements(
+	db: Db,
+	assemblyId: number,
+	lineId: number,
+	alternativeIds: number[],
+	user: string,
+	now: string,
+): Statement[] {
+	return [
+		db
+			.update(assemblyLines)
+			.set({ alternativePartIds: idList(alternativeIds), updatedAt: now, updatedBy: user })
+			.where(and(eq(assemblyLines.id, lineId), eq(assemblyLines.assemblyId, assemblyId))),
+		touchAssemblyStatement(db, assemblyId, user, now),
+	];
+}
+
 export function deleteAssemblyLineStatements(
 	db: Db,
 	assemblyId: number,
@@ -614,7 +705,13 @@ export function deleteAssemblyLineStatements(
 export function replaceAssemblyLinesStatements(
 	db: Db,
 	assembly: number | { parentPartId: number; code: string; revision: string },
-	lines: { componentPartId: number; qtyMilli: number; notes: string; options?: LineOptions }[],
+	lines: {
+		componentPartId: number;
+		qtyMilli: number;
+		notes: string;
+		options?: LineOptions;
+		alternativeIds?: number[];
+	}[],
 	user: string,
 	now: string,
 ): Statement[] {
@@ -631,6 +728,7 @@ export function replaceAssemblyLinesStatements(
 				qtyMilli: l.qtyMilli,
 				notes: l.notes,
 				...lineOptionColumns(l.options),
+				alternativePartIds: idList(l.alternativeIds ?? []),
 				position: i + 1,
 				createdBy: user,
 				updatedBy: user,
@@ -684,7 +782,7 @@ export function isValidCode(code: string): boolean {
  */
 export type PartRecipe = {
 	assembly: GraphAssembly;
-	lines: { part: GraphPart; qtyMilli: number; notes: string }[];
+	lines: { part: GraphPart; qtyMilli: number; notes: string; alternatives: GraphPart[] }[];
 	machine: GraphMachineType | null;
 	unitCost: Cost;
 	otherVariants: { id: number; code: string; revision: string }[];
@@ -697,7 +795,16 @@ export function partRecipe(graph: AssemblyGraph, calc: CostCalculator, partId: n
 	if (!shown) return null;
 	const lines = shown.lines.flatMap((l) => {
 		const part = graph.parts.get(l.componentPartId);
-		return part ? [{ part, qtyMilli: l.qtyMilli, notes: l.notes }] : [];
+		return part
+			? [
+					{
+						part,
+						qtyMilli: l.qtyMilli,
+						notes: l.notes,
+						alternatives: l.alternativeIds.flatMap((id) => graph.parts.get(id) ?? []),
+					},
+				]
+			: [];
 	});
 	return {
 		assembly: shown,

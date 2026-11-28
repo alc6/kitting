@@ -286,6 +286,9 @@ export const assemblyLines = sqliteTable(
 		// options chosen when a build is planned (option ids, comma-separated). Every other option follows the build.
 		fixedOptionValues: text("fixed_option_values"),
 		chosenOptionIds: text("chosen_option_ids"),
+		// The parts that may take the component's place (D219): part ids, comma-separated, in the order shown. Each unit
+		// of the line is a position a build gives to the component or to one of these. Null without alternatives.
+		alternativePartIds: text("alternative_part_ids"),
 	},
 	(t) => [
 		index("assembly_lines_assembly_idx").on(t.assemblyId, t.position),
@@ -495,6 +498,24 @@ export const buildOptionChoices = sqliteTable(
 		...audit(),
 	},
 	(t) => [uniqueIndex("build_option_choices_build_part_unique").on(t.buildId, t.partId)],
+);
+
+// The part a build puts in each position of a recipe line that has alternatives (D220): one row per component part,
+// `chosen_part_ids` holding one part id per position, in order, repeats allowed. Edited while the build is open.
+export const buildComponentChoices = sqliteTable(
+	"build_component_choices",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		buildId: integer("build_id")
+			.notNull()
+			.references(() => builds.id, { onDelete: "cascade" }),
+		partId: integer("part_id")
+			.notNull()
+			.references(() => parts.id),
+		chosenPartIds: text("chosen_part_ids").notNull(),
+		...audit(),
+	},
+	(t) => [uniqueIndex("build_component_choices_build_part_unique").on(t.buildId, t.partId)],
 );
 
 // As-built record of machine time (D148): one row per machine type a completed build used, with the minutes (milli)
@@ -816,6 +837,7 @@ export const HISTORY_TABLES: SQLiteTable[] = [
 	partOptions,
 	partOptionValues,
 	buildOptionChoices,
+	buildComponentChoices,
 	storageUnits,
 	roomAreas,
 	partLocations,
@@ -860,6 +882,7 @@ export type FileRow = typeof files.$inferSelect;
 export type PartOption = typeof partOptions.$inferSelect;
 export type PartOptionValue = typeof partOptionValues.$inferSelect;
 export type BuildOptionChoice = typeof buildOptionChoices.$inferSelect;
+export type BuildComponentChoice = typeof buildComponentChoices.$inferSelect;
 export type StorageUnit = typeof storageUnits.$inferSelect;
 export type RoomArea = typeof roomAreas.$inferSelect;
 export type PartLocation = typeof partLocations.$inferSelect;

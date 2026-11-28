@@ -239,6 +239,15 @@ const CASES: Record<string, { insert: (f: Fixtures) => D1PreparedStatement; upda
 			),
 		update: "UPDATE build_option_choices SET option_values = '6' WHERE id = ?",
 	},
+	build_component_choices: {
+		insert: (f) =>
+			stmt(
+				"INSERT INTO build_component_choices (build_id, part_id, chosen_part_ids, created_by, updated_by) VALUES (?, ?, '5,6', 'u', 'u') RETURNING id",
+				f.build,
+				f.buy,
+			),
+		update: "UPDATE build_component_choices SET chosen_part_ids = '6,6' WHERE id = ?",
+	},
 	storage_units: {
 		insert: () =>
 			stmt(

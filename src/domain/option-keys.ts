@@ -13,6 +13,15 @@ export function keyOf(ids: Iterable<number>): OptionKey {
 	return sorted.length ? sorted.join(",") : null;
 }
 
+/**
+ * An ordered list of part ids as text (D219, D220): "5,6,6". Unlike `keyOf` it keeps the order and the repeats, which
+ * both mean something there (the order alternatives are shown in; the part in each position). Null when empty.
+ */
+export function idList(ids: Iterable<number>): string | null {
+	const list = [...ids];
+	return list.length ? list.join(",") : null;
+}
+
 /** The value ids of a key. */
 export function idsOf(key: OptionKey | undefined): number[] {
 	if (!key) return [];

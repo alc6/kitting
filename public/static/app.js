@@ -1898,7 +1898,7 @@
 		for (const button of root.querySelectorAll("[data-picker-open]")) {
 			const dialog = document.getElementById(button.dataset.pickerOpen);
 			if (!(dialog instanceof HTMLDialogElement) || typeof dialog.showModal !== "function") continue;
-			const field = document.getElementById(dialog.dataset.target);
+			const field = document.getElementById(button.dataset.pickerTarget ?? dialog.dataset.target);
 			if (field instanceof HTMLInputElement) {
 				field.removeAttribute("list");
 				field.autocomplete = "off";
@@ -1931,6 +1931,8 @@
 		if (open instanceof HTMLElement) {
 			const dialog = document.getElementById(open.dataset.pickerOpen);
 			if (!(dialog instanceof HTMLDialogElement) || dialog.open) return;
+			// A repeated picker (one per recipe line) shares a dialog and says which field this time.
+			if (open.dataset.pickerTarget) dialog.dataset.target = open.dataset.pickerTarget;
 			dialog.showModal();
 			const search = dialog.querySelector('input[type="search"]');
 			if (search instanceof HTMLInputElement) {

@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
 	assemblies,
 	assemblyLines,
+	buildComponentChoices,
 	buildLines,
 	buildMachineTimes,
 	buildOptionChoices,
@@ -56,6 +57,7 @@ const TABLES: SQLiteTable[] = [
 	poShipments,
 	builds,
 	buildOptionChoices,
+	buildComponentChoices,
 	buildLines,
 	buildMachineTimes,
 	// Customer deliveries (D216), before the stock moves that name them.
