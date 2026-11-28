@@ -44,6 +44,7 @@ import {
 import {
 	type Cost,
 	CostCalculator,
+	type CostRange,
 	centsOf,
 	type ExplodedNode,
 	type Explosion,
@@ -76,7 +77,7 @@ import {
 import { type FieldErrors, field, validate } from "../lib/validation";
 import { requirePermission } from "../middleware/roles";
 import type { AppEnv } from "../types";
-import { CostView, missingNames, StatusBadge } from "../views/assembly";
+import { CostRangeNote, CostView, missingNames, StatusBadge } from "../views/assembly";
 import { AssemblyDiagram, type DiagramView, diagramTree, treeDepth } from "../views/assembly-diagram";
 import { useApp } from "../views/context";
 import { FilesCard, uploadErrorText } from "../views/files";
@@ -560,6 +561,8 @@ function LinesEditor(props: {
 	/** Cost of one batch (the lines as written, plus machine time) and of one unit. */
 	batch: Cost;
 	total: Cost;
+	/** What the unit cost may become with the components a build chooses (D222). */
+	range: CostRange;
 	/** Machine time of one batch and its cost (D148). */
 	machine: { typeId: number; name: string; minutesMilli: number; cost: Cost } | null;
 	refs: Map<number, string>;
@@ -767,6 +770,7 @@ function LinesEditor(props: {
 									<TableCell colspan={editable ? 5 : 4}>{t.assemblies.totalCost}</TableCell>
 									<TableCell class="text-right font-semibold">
 										<CostView cost={props.total} refs={props.refs} machines={props.machines} />
+										<CostRangeNote range={props.range} />
 									</TableCell>
 									{editable ? <TableCell /> : null}
 								</TableRow>
@@ -1267,6 +1271,7 @@ async function renderEditor(
 	const calc = new CostCalculator(graph);
 	const costs = new Map(lines.map((l) => [l.partId, calc.part(l.partId)]));
 	const total = calc.assembly(assembly.id);
+	const range = calc.costRange(assembly.id);
 	const batch = calc.batch(assembly.id);
 	const refs = new Map([...graph.parts.values()].map((p) => [p.id, p.ref]));
 	const machines = new Map([...graph.machineTypes.values()].map((m) => [m.id, m.name]));
@@ -1307,6 +1312,7 @@ async function renderEditor(
 				costs={costs}
 				batch={batch}
 				total={total}
+				range={range}
 				machine={machine}
 				refs={refs}
 				machines={machines}
@@ -2036,6 +2042,7 @@ assemblyRoutes.get("/:id/diagram", async (c) => {
 	const fullDepth = tree ? treeDepth(tree) : 0;
 	const nodes = explosion ? [...walkTree(explosion.tree)] : [];
 	const unit = calc.assembly(data.assembly.id);
+	const range = calc.costRange(data.assembly.id);
 	const title = fmt(t.assemblies.diagramTitle, { ref: data.part.ref });
 	return page(
 		c,
@@ -2066,6 +2073,7 @@ assemblyRoutes.get("/:id/diagram", async (c) => {
 							<StatCard
 								label={t.assemblies.totalCost}
 								value={<CostView cost={unit} refs={refs} />}
+								hint={<CostRangeNote range={range} />}
 								icon={icons.clipboardList}
 								tone={unit.incomplete ? "warning" : "default"}
 							/>

@@ -24,6 +24,8 @@ const SALE = 999999; // selling price of LAMP-DESK
 const PAID = 98765; // PO unit price
 const PAST = 77777; // a past standard cost entered as history (D142)
 const RATE = 66666; // hourly rate of the FDM printer type (D147)
+const ALT = 31337; // standard cost of WIDGET-ALT, an alternative of WIDGET's only line: a cost range (D222)
+const WIDGET_PRICE = 88888; // selling price of WIDGET, so the margins list its row with the range
 const SHIPPING = 55555; // shipping and duties on the PO (D201), spread over its line: receipts at 1,087.65 a unit
 const DUTIES = 44444;
 const LANDED = PAID + 10_000; // the receipts' unit cost: 999.99 of charges over 10 units, rounded to the cent
@@ -53,6 +55,10 @@ const AMOUNTS = [
 	"108765",
 	"10,876.49",
 	"10876.49",
+	"313.37",
+	"31337",
+	"888.88",
+	"88888",
 ];
 
 /**
@@ -99,6 +105,18 @@ async function seed() {
 	await importCsv(
 		"assemblies",
 		"parent_ref,code,revision,status,sale_price,component_ref,qty\nWIDGET,std,R1,active,,BOX-LAMP,1\n",
+	);
+	// An alternative to its component, with a distinctive cost: the assembly now has a cost range (D222), and a margin
+	// row on Margins with a rate range.
+	const alt = await insertPart("WIDGET-ALT", "buy", { costCents: ALT });
+	await changeSql(
+		"Add an alternative",
+		stmt(
+			"UPDATE assembly_lines SET alternative_part_ids = ? WHERE assembly_id = (SELECT id FROM assemblies WHERE parent_part_id = ?)",
+			String(alt),
+			widget,
+		),
+		stmt("UPDATE parts SET sale_price_cents = ? WHERE id = ?", WIDGET_PRICE, widget),
 	);
 	const plan = async (qty: string) => {
 		const res = await postForm("/builds", {
@@ -235,6 +253,7 @@ function pages(s: Awaited<ReturnType<typeof seed>>): string[] {
 		// Closed to these roles: refused without leaking anything.
 		"/margins",
 		"/margins?cost=actual",
+		"/margins?format=csv",
 		`/margins/assemblies/${s.lampAssembly}`,
 		"/stock/valuation",
 		`/purchasing/po/${s.poId}/export.csv`,
@@ -312,6 +331,23 @@ describe("cost visibility", () => {
 		expect(await (await request(`/parts/${s.box}`, {}, NOT_ADMIN)).text()).toContain("1,234.56");
 		expect(await (await request(`/assemblies/${s.lampAssembly}`, {}, NOT_ADMIN)).text()).toContain("9,999.99");
 		expect((await request("/margins", {}, NOT_ADMIN)).status).toBe(200);
+	});
+
+	it("shows the cost range of a recipe with alternatives only to those who see costs", async () => {
+		const s = await seed();
+		await setRole("planner");
+		const page = await (await request(`/assemblies/${s.assembly}`, {}, NOT_ADMIN)).text();
+		expect(page).toContain("313.37");
+		expect(page).toContain("depending on the components chosen");
+		const csv = await (await request("/margins?format=csv", {}, NOT_ADMIN)).text();
+		expect(csv.split("\n")[0]).toContain("planned_cost,planned_cost_min,planned_cost_max,");
+		expect(csv).toContain("313.37");
+		await setRole("operator");
+		const hidden = await (await request(`/assemblies/${s.assembly}`, {}, NOT_ADMIN)).text();
+		expect(hidden).not.toContain("depending on the components chosen");
+		await letLowerRolesSeeCosts();
+		// Allowed to see costs, an operator still gets no money column of a CSV they may not open.
+		expect((await request("/margins?format=csv", {}, NOT_ADMIN)).status).toBe(200);
 	});
 
 	it("lets an operator receive a delivery without seeing its prices", async () => {

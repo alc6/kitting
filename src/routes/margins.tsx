@@ -155,12 +155,22 @@ function MarginsTable(props: { rows: MarginRow[]; view: CostView }) {
 								<TableCell class="border-l text-right whitespace-nowrap">
 									<Money cents={r.plannedCostCents} />
 									{r.plannedIncomplete ? <IncompleteMark /> : null}
+									{r.plannedRange ? (
+										<span class="block text-xs font-normal text-muted-foreground">
+											<Money cents={r.plannedRange.minCents} /> – <Money cents={r.plannedRange.maxCents} />
+										</span>
+									) : null}
 								</TableCell>
 								<TableCell class={cn("text-right font-medium", marginTone(r.planned))}>
 									{r.planned ? <Money cents={r.planned.marginCents} /> : none}
 								</TableCell>
 								<TableCell class={cn("text-right", marginTone(r.planned))}>
 									<Percent bp={r.planned?.rateBp} />
+									{r.plannedRange?.atMax?.rateBp != null && r.plannedRange.atMin?.rateBp != null ? (
+										<span class="block text-xs font-normal text-muted-foreground">
+											<Percent bp={r.plannedRange.atMax.rateBp} /> – <Percent bp={r.plannedRange.atMin.rateBp} />
+										</span>
+									) : null}
 								</TableCell>
 								<TableCell class={cn("text-right", marginTone(r.planned))}>
 									<Percent bp={r.planned?.markupBp} />
@@ -234,6 +244,8 @@ marginRoutes.get("/", async (c) => {
 				"own_price",
 				"sale_price",
 				"planned_cost",
+				"planned_cost_min",
+				"planned_cost_max",
 				"planned_incomplete",
 				"planned_margin",
 				"planned_rate_pct",
@@ -252,6 +264,9 @@ marginRoutes.get("/", async (c) => {
 				r.assembly?.ownPrice ? "yes" : "",
 				cents(r.priceCents),
 				cents(r.plannedCostCents),
+				// Both ends are the planned cost when the composition cannot change it (D222).
+				cents(r.plannedRange?.minCents ?? r.plannedCostCents),
+				cents(r.plannedRange?.maxCents ?? r.plannedCostCents),
 				r.plannedIncomplete ? "yes" : "",
 				cents(r.planned?.marginCents),
 				pct(r.planned?.rateBp),

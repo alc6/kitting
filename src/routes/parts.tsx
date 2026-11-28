@@ -87,7 +87,7 @@ import { formatMoney, formatPercent, lineCostCents, MILLI } from "../lib/units";
 import { type FieldErrors, validate } from "../lib/validation";
 import { requirePermission } from "../middleware/roles";
 import type { AppEnv } from "../types";
-import { CostView, StatusBadge } from "../views/assembly";
+import { CostRangeNote, CostView, StatusBadge } from "../views/assembly";
 import { StepChart } from "../views/chart";
 import { useApp } from "../views/context";
 import { FilesCard, uploadErrorText } from "../views/files";
@@ -1573,6 +1573,7 @@ function HowItsMade(props: { part: Part; summary: Awaited<ReturnType<typeof part
 							{seeCosts ? (
 								<span>
 									<CostView cost={recipe.unitCost} refs={summary.refs} machines={summary.machines} /> {t.parts.perUnit}
+									<CostRangeNote range={recipe.unitRange} />
 								</span>
 							) : null}
 						</span>

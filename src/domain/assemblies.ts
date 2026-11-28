@@ -21,6 +21,7 @@ import {
 	buildGraph,
 	type Cost,
 	CostCalculator,
+	type CostRange,
 	defaultAssembly,
 	type GraphAssembly,
 	type GraphMachineType,
@@ -785,6 +786,8 @@ export type PartRecipe = {
 	lines: { part: GraphPart; qtyMilli: number; notes: string; alternatives: GraphPart[] }[];
 	machine: GraphMachineType | null;
 	unitCost: Cost;
+	/** What the unit cost may become with the components a build chooses (D222). */
+	unitRange: CostRange;
 	otherVariants: { id: number; code: string; revision: string }[];
 };
 
@@ -814,6 +817,7 @@ export function partRecipe(graph: AssemblyGraph, calc: CostCalculator, partId: n
 				? (graph.machineTypes.get(shown.machineTypeId) ?? null)
 				: null,
 		unitCost: calc.assembly(shown.id),
+		unitRange: calc.costRange(shown.id),
 		otherVariants: own
 			.filter((b) => b.status === "active" && b.id !== shown.id)
 			.sort((a, b) => a.code.localeCompare(b.code))

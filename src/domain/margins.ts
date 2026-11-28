@@ -39,6 +39,11 @@ export type MarginRow = {
 	plannedCostCents: number | null;
 	plannedIncomplete: boolean;
 	planned: Margin | null;
+	/**
+	 * The planned cost the components a build may choose allow, and the margins it gives at its lowest and its highest end
+	 * (D222); null without alternatives, or when they cannot change the cost. The stat cards stay on `planned`.
+	 */
+	plannedRange: { minCents: number; maxCents: number; atMin: Margin | null; atMax: Margin | null } | null;
 	/** Completed builds of this variant, and their average actual unit cost (weighted average costing). */
 	doneBuilds: number;
 	actualCostCents: number | null;
@@ -125,6 +130,7 @@ export async function marginReport(db: Db): Promise<MarginRow[]> {
 				plannedCostCents: p.costCents,
 				plannedIncomplete: p.costCents === null,
 				planned: marginOf(p.salePriceCents, p.costCents),
+				plannedRange: null,
 				doneBuilds: actual.count,
 				actualCostCents: actual.cost,
 				actualIncomplete: actual.incomplete,
@@ -137,6 +143,9 @@ export async function marginReport(db: Db): Promise<MarginRow[]> {
 			if (price === null) continue;
 			const cost = calc.assembly(b.id);
 			const plannedCost = centsOf(cost.millicents);
+			const range = calc.costRange(b.id);
+			const minCents = centsOf(range.minMillicents);
+			const maxCents = centsOf(range.maxMillicents);
 			const actual = actualFor(p.id, b.code);
 			rows.push({
 				part,
@@ -145,6 +154,10 @@ export async function marginReport(db: Db): Promise<MarginRow[]> {
 				plannedCostCents: plannedCost,
 				plannedIncomplete: cost.incomplete,
 				planned: marginOf(price, plannedCost),
+				plannedRange:
+					minCents === maxCents
+						? null
+						: { minCents, maxCents, atMin: marginOf(price, minCents), atMax: marginOf(price, maxCents) },
 				doneBuilds: actual.count,
 				actualCostCents: actual.cost,
 				actualIncomplete: actual.incomplete,
