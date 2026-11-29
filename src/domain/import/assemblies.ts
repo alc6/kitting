@@ -6,14 +6,32 @@ import {
 	assemblies,
 	assemblyLines,
 	machineTypes,
+	parts,
 	priceHistory,
 } from "../../db/schema";
 import type { Statement } from "../../lib/db";
 import { formatCentsInput, formatQtyInput, MILLI } from "../../lib/units";
 import { field, REF_PATTERN, validate } from "../../lib/validation";
-import { DEFAULT_CODE, DEFAULT_REVISION, type LineOptions, lineOptionColumns, loadGraph } from "../assemblies";
+import {
+	ALTERNATIVES_QTY_VARS,
+	alternativesQtyOk,
+	DEFAULT_CODE,
+	DEFAULT_REVISION,
+	type LineOptions,
+	lineOptionColumns,
+	loadGraph,
+} from "../assemblies";
 import { type AssemblyGraph, findCycle, type GraphAssembly, type GraphLine } from "../assembly-graph";
-import { CHOSEN_MARK, idsOf, keyOf, OPTIONS_SEPARATOR, type OptionDef, parseKeyText, valueIn } from "../option-keys";
+import {
+	CHOSEN_MARK,
+	idList,
+	idsOf,
+	keyOf,
+	OPTIONS_SEPARATOR,
+	type OptionDef,
+	parseKeyText,
+	valueIn,
+} from "../option-keys";
 import { loadOptions } from "../options";
 import { checkHeader, emptyPlan, fieldIssues, type Importer, type PlanRow, type RowIssue } from "./types";
 
@@ -45,6 +63,8 @@ const assemblyRow = z.object({
 	notes: field.text(500),
 	/** A line's rule per option of its component (D186, D192): "Colour=black|Size=*". */
 	options: field.text(500),
+	/** The parts that may take the component's place (D219, D224): references separated by "|". */
+	alternatives: field.text(500),
 });
 
 type Group = {
@@ -62,7 +82,15 @@ type Group = {
 	machineTypeId: number | null;
 	machineMinutes: number | null;
 	/** `options` is the line's rule; undefined (no options column) keeps that of the existing assembly's line. */
-	lines: { line: number; componentId: number; qtyMilli: number; notes: string; options?: LineOptions }[];
+	lines: {
+		line: number;
+		componentId: number;
+		qtyMilli: number;
+		notes: string;
+		options?: LineOptions;
+		/** The line's alternatives; undefined (no alternatives column) keeps those of the existing assembly's line. */
+		alternatives?: number[];
+	}[];
 	existing?: GraphAssembly;
 };
 
@@ -81,7 +109,18 @@ const groupKey = (parentId: number, code: string, revision: string) => `${parent
 export const assembliesImporter: Importer = {
 	type: "assemblies",
 	required: ["parent_ref", "component_ref", "qty"],
-	optional: ["code", "revision", "status", "sale_price", "batch_qty", "machine", "machine_minutes", "notes", "options"],
+	optional: [
+		"code",
+		"revision",
+		"status",
+		"sale_price",
+		"batch_qty",
+		"machine",
+		"machine_minutes",
+		"notes",
+		"options",
+		"alternatives",
+	],
 	columns: [
 		"parent_ref",
 		"code",
@@ -95,13 +134,28 @@ export const assembliesImporter: Importer = {
 		"qty",
 		"notes",
 		"options",
+		"alternatives",
 	],
 	example: [
-		["SA-MAIN", "std", "Rev1", "active", "", "", "", "", "RES-10K", "4", "", ""],
-		["SA-MAIN", "std", "Rev1", "active", "", "", "", "", "CBL-2C", "0.35", "cut to length", ""],
-		["SA-MAIN", "std", "Rev1", "active", "", "", "", "", "KIT-SCREWS", "1", "", ""],
-		["KIT-SCREWS", "std", "Rev1", "active", "", "", "", "", "SCREW-M3", "6", "", ""],
-		["SPACER-10", "std", "Rev1", "active", "", "24", "FDM printer", "190", "PLA-BLACK", "0.26", "one print plate", ""],
+		["SA-MAIN", "std", "Rev1", "active", "", "", "", "", "RES-10K", "4", "", "", ""],
+		["SA-MAIN", "std", "Rev1", "active", "", "", "", "", "CBL-2C", "0.35", "cut to length", "", ""],
+		["SA-MAIN", "std", "Rev1", "active", "", "", "", "", "KIT-SCREWS", "1", "", "", ""],
+		["KIT-SCREWS", "std", "Rev1", "active", "", "", "", "", "SCREW-M3", "6", "", "", ""],
+		[
+			"SPACER-10",
+			"std",
+			"Rev1",
+			"active",
+			"",
+			"24",
+			"FDM printer",
+			"190",
+			"PLA-BLACK",
+			"0.26",
+			"one print plate",
+			"",
+			"",
+		],
 	],
 
 	async plan({ db }, table) {
@@ -127,6 +181,7 @@ export const assembliesImporter: Importer = {
 		const batchesInFile = table.header.includes("batch_qty");
 		const machinesInFile = table.header.includes("machine") || table.header.includes("machine_minutes");
 		const optionsInFile = table.header.includes("options");
+		const alternativesInFile = table.header.includes("alternatives");
 		const optionsOf = (partId: number): OptionDef[] => graph.parts.get(partId)?.options ?? [];
 		const byRef = new Map([...graph.parts.values()].map((p) => [p.ref, p]));
 		const existingByKey = new Map(
@@ -183,6 +238,34 @@ export const assembliesImporter: Importer = {
 				}
 				rule = { fixedValueIds: parsed.ids, chosenOptionIds: parsed.chosen };
 			}
+			// The line's alternatives (D219, D224): known parts, each once, in the component's unit, on a whole quantity.
+			let alternatives: number[] | undefined;
+			if (alternativesInFile) {
+				const refs = d.alternatives
+					.split(OPTIONS_SEPARATOR)
+					.map((s) => s.trim())
+					.filter(Boolean);
+				const listed: number[] = [];
+				let problem: { key: string; vars?: Record<string, string> } | null = null;
+				for (const ref of refs) {
+					const alt = byRef.get(ref);
+					if (!alt) problem = { key: "unknown_part", vars: { ref } };
+					else if (alt.id === comp.id) problem = { key: "alternative_same_part" };
+					else if (listed.includes(alt.id)) problem = { key: "alternative_duplicate" };
+					else if (alt.unit !== comp.unit) problem = { key: "alternative_unit", vars: { unit: comp.unit } };
+					else if (alt.id === parent.id)
+						problem = { key: "assembly_cycle", vars: { ref: alt.ref, parent: parent.ref } };
+					else listed.push(alt.id);
+					if (problem) break;
+				}
+				if (!problem && listed.length && !alternativesQtyOk(d.qty))
+					problem = { key: "alternatives_whole_qty", vars: ALTERNATIVES_QTY_VARS };
+				if (problem) {
+					issues.push({ line: rec.line, column: "alternatives", ...problem });
+					continue;
+				}
+				alternatives = listed;
+			}
 			const key = groupKey(parent.id, d.code, d.revision);
 			let g = groups.get(key);
 			if (!g) {
@@ -222,7 +305,14 @@ export const assembliesImporter: Importer = {
 				if (g.machineTypeId === null) g.machineTypeId = machineTypeId;
 				if (g.machineMinutes === null) g.machineMinutes = d.machine_minutes || null;
 			}
-			g.lines.push({ line: rec.line, componentId: comp.id, qtyMilli: d.qty, notes: d.notes, options: rule });
+			g.lines.push({
+				line: rec.line,
+				componentId: comp.id,
+				qtyMilli: d.qty,
+				notes: d.notes,
+				options: rule,
+				alternatives,
+			});
 		}
 
 		// Without the options column, a line keeps the rule of the line of the same component in the assembly it
@@ -232,9 +322,14 @@ export const assembliesImporter: Importer = {
 			for (const l of g.lines) {
 				const n = seen.get(l.componentId) ?? 0;
 				seen.set(l.componentId, n + 1);
-				if (l.options !== undefined) continue;
 				const old = g.existing?.lines.filter((x) => x.componentPartId === l.componentId)[n];
-				l.options = { fixedValueIds: old?.fixedValueIds ?? [], chosenOptionIds: old?.chosenOptionIds ?? [] };
+				if (l.options === undefined)
+					l.options = { fixedValueIds: old?.fixedValueIds ?? [], chosenOptionIds: old?.chosenOptionIds ?? [] };
+				if (l.alternatives === undefined) {
+					l.alternatives = old?.alternativeIds ?? [];
+					if (l.alternatives.length && !alternativesQtyOk(l.qtyMilli))
+						issues.push({ line: l.line, column: "qty", key: "alternatives_whole_qty", vars: ALTERNATIVES_QTY_VARS });
+				}
 			}
 		}
 
@@ -295,6 +390,7 @@ export const assembliesImporter: Importer = {
 				notes: l.notes,
 				fixedValueIds: l.options?.fixedValueIds ?? [],
 				chosenOptionIds: l.options?.chosenOptionIds ?? [],
+				alternativeIds: l.alternatives ?? [],
 			}));
 			next.assemblies.set(id, {
 				id,
@@ -434,6 +530,7 @@ export const assembliesImporter: Importer = {
 								position: i + 1,
 								notes: l.notes,
 								...lineOptionColumns(l.options),
+								alternativePartIds: idList(l.alternatives ?? []),
 								createdBy: user,
 								createdAt: now,
 								...audit,
@@ -448,6 +545,7 @@ export const assembliesImporter: Importer = {
 
 	async exportRows({ db, locale }) {
 		const options = await loadOptions(db);
+		const refs = new Map((await db.select({ id: parts.id, ref: parts.ref }).from(parts)).map((p) => [p.id, p.ref]));
 		const rows = await db.all<{
 			parent_ref: string;
 			code: string;
@@ -463,10 +561,11 @@ export const assembliesImporter: Importer = {
 			notes: string;
 			fixed: string | null;
 			chosen: string | null;
+			alternatives: string | null;
 		}>(sql`
 			SELECT p.ref AS parent_ref, b.code, b.revision, b.status, b.sale_price_cents, b.batch_qty_milli,
 				m.name AS machine, b.machine_minutes, c.id AS component_id, c.ref AS component_ref, l.qty_milli, l.notes,
-				l.fixed_option_values AS fixed, l.chosen_option_ids AS chosen
+				l.fixed_option_values AS fixed, l.chosen_option_ids AS chosen, l.alternative_part_ids AS alternatives
 			FROM assembly_lines l
 			JOIN assemblies b ON b.id = l.assembly_id
 			JOIN parts p ON p.id = b.parent_part_id
@@ -486,6 +585,10 @@ export const assembliesImporter: Importer = {
 			formatQtyInput(r.qty_milli, locale),
 			r.notes,
 			ruleText(options.get(r.component_id) ?? [], { fixedValueIds: idsOf(r.fixed), chosenOptionIds: idsOf(r.chosen) }),
+			idsOf(r.alternatives)
+				.map((id) => refs.get(id) ?? "")
+				.filter(Boolean)
+				.join(OPTIONS_SEPARATOR),
 		]);
 	},
 };
@@ -525,7 +628,8 @@ function diffAssembly(
 				n.componentId === l.componentPartId &&
 				n.qtyMilli === l.qtyMilli &&
 				n.notes === l.notes &&
-				sameRule(ruleOf(n), l)
+				sameRule(ruleOf(n), l) &&
+				idList(n.alternatives ?? []) === idList(l.alternativeIds)
 			);
 		});
 	if (sameLines) return changes;
@@ -550,6 +654,14 @@ function diffAssembly(
 		changes.push(
 			`${ref(l.componentPartId)} options: ${ruleText(options, l) || "∅"} → ${ruleText(options, ruleOf(n)) || "∅"}`,
 		);
+	});
+	// Changed alternatives of a component that is still there (line by line, in order).
+	existing.lines.forEach((l, i) => {
+		const n = g.lines[i];
+		if (!n || n.componentId !== l.componentPartId) return;
+		if (idList(n.alternatives ?? []) === idList(l.alternativeIds)) return;
+		const names = (ids: number[]) => ids.map(ref).join(", ") || "∅";
+		changes.push(`${ref(l.componentPartId)} alternatives: ${names(l.alternativeIds)} → ${names(n.alternatives ?? [])}`);
 	});
 	if (changes.length === (existing.status !== g.status ? 1 : 0)) changes.push("lines reordered or notes changed");
 	return changes;

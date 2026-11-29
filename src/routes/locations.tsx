@@ -94,6 +94,7 @@ import {
 	type PlanEditing,
 	PlanSvg,
 	planHighlight,
+	readingGridCm,
 	UnitCode,
 	unitTitle,
 	whereText,
@@ -329,7 +330,7 @@ locationRoutes.get("/", async (c) => {
 								/>
 							</div>
 							<p class="text-xs text-muted-foreground">
-								{fmt(t.locations.planHint, { size: formatMetres(plan.squareCm, c.var.locale) })}
+								{fmt(t.locations.planHint, { size: formatMetres(readingGridCm(plan.squareCm), c.var.locale) })}
 							</p>
 						</CardContent>
 					</Card>

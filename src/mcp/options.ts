@@ -5,7 +5,15 @@
 import { z } from "zod";
 import type { LineOptions } from "../domain/assemblies";
 import type { AssemblyGraph } from "../domain/assembly-graph";
-import { buildValueProblems, chosenComponents, optionField, pickField, readBuildValues } from "../domain/builds";
+import {
+	buildValueProblems,
+	chosenComponents,
+	optionField,
+	pickField,
+	readBuildValues,
+	slotField,
+	slotLines,
+} from "../domain/builds";
 import {
 	defaultValue,
 	idsFromPairs,
@@ -48,18 +56,38 @@ export const chooseInput = z
 	.optional()
 	.describe("Options of the component whose value is chosen when a build is planned (the build must give one).");
 
-/** A choice of the values of a component whose recipe lines leave options to the build. */
+/** A choice for a component of a build: the values of its options and/or the part in each position of its lines. */
+export type ChoiceArg = { ref: string; options?: Record<string, string> | undefined; parts?: string[] | undefined };
+
+/** What a build chooses for its components: option values, and the part of each position (D187, D220, D224). */
 export const choicesInput = z
 	.array(
-		z.object({
-			ref: z.string().trim().min(1).max(64).describe("A component whose recipe lines leave options to the build."),
-			options: z.record(z.string().max(100), z.string().max(100)).describe('e.g. {"Colour": "black"}'),
-		}),
+		z
+			.object({
+				ref: z
+					.string()
+					.trim()
+					.min(1)
+					.max(64)
+					.describe("A component whose recipe lines leave options to the build, or that has lines with alternatives."),
+				options: z
+					.record(z.string().max(100), z.string().max(100))
+					.optional()
+					.describe('The values of its options, e.g. {"Colour": "black"}.'),
+				parts: z
+					.array(z.string().trim().min(1).max(64))
+					.max(24)
+					.optional()
+					.describe(
+						'The part in each position of its lines with alternatives, in order, e.g. ["SHELF-L", "SHELF-M", "SHELF-M", "SHELF-M", "SHELF-S"]: as many as the line\'s quantity, each the component or one of its alternatives.',
+					),
+			})
+			.refine((c) => c.options !== undefined || c.parts !== undefined, "Give options, parts, or both."),
 	)
 	.max(100)
 	.default([])
 	.describe(
-		"The values to make the components with, for the options a recipe line leaves to the build (get_assembly shows them as `choose`). One entry per component; every option it leaves to the build needs a value.",
+		"What to make the components with. For the options a recipe line leaves to the build (get_assembly shows them as `choose`): options, one entry per component, a value for every option it leaves to the build. For a recipe line with alternatives (get_assembly shows `alternatives`): parts, one reference per position; positions left out take the component.",
 	);
 
 /** The record of a key, or undefined when the part has no options (so the field is left out). */
@@ -142,7 +170,7 @@ export function readToolBuildValues(
 	product: { id: number; ref: string },
 	assemblyId: number,
 	qtyMilli: number,
-	given: { options?: OptionsArg; choices: { ref: string; options: Record<string, string> }[] },
+	given: { options?: OptionsArg; choices: ChoiceArg[] },
 ) {
 	const form: Record<string, string> = {};
 	const defs = graph.parts.get(product.id)?.options ?? [];
@@ -153,15 +181,38 @@ export function readToolBuildValues(
 		if (v) form[optionField(o.id)] = String(v.id);
 	}
 	const chosen = chosenComponents(graph, assemblyId);
+	const slots = slotLines(graph, assemblyId);
 	const used = new Set<number>();
+	const listed = new Set<string>();
 	for (const choice of given.choices) {
 		const label = `choices ${choice.ref}`;
+		if (listed.has(choice.ref.toLowerCase())) throw new ToolError(`${label}: listed twice.`);
+		listed.add(choice.ref.toLowerCase());
+		const slot = slots.find((x) => sameName(x.part.ref, choice.ref));
 		const c = chosen.find((x) => sameName(x.part.ref, choice.ref));
+		if (choice.parts !== undefined) {
+			if (!slot)
+				throw new ToolError(
+					`${label}: no recipe line of this assembly has alternatives for ${choice.ref}. get_assembly shows the alternatives of a line.`,
+				);
+			if (choice.parts.length !== slot.count)
+				throw new ToolError(
+					`${label}: give ${slot.count} part${slot.count === 1 ? "" : "s"} in parts, one per position of the line (${choice.parts.length} given).`,
+				);
+			choice.parts.forEach((ref, i) => {
+				const part = slot.candidates.find((x) => sameName(x.ref, ref));
+				if (!part)
+					throw new ToolError(
+						`${label}: position ${i + 1}: ${ref} is not one of the parts this line accepts (${slot.candidates.map((x) => x.ref).join(", ")}).`,
+					);
+				form[slotField(slot.part.id, i + 1)] = String(part.id);
+			});
+		}
+		if (choice.options === undefined) continue;
 		if (!c)
 			throw new ToolError(
 				`${label}: no recipe line of this assembly leaves options of ${choice.ref} to the build. get_assembly shows the options a line chooses when planned (choose).`,
 			);
-		if (used.has(c.part.id)) throw new ToolError(`${label}: listed twice.`);
 		used.add(c.part.id);
 		const valueIds = valueIdsOf(c.part.options, choice.options, label);
 		for (const id of valueIds) {
@@ -189,16 +240,27 @@ export function readToolBuildValues(
 	return values;
 }
 
-/** The values chosen for a build, per component: `[{ref, options}]`, left out when there are none. */
+/**
+ * What was chosen for a build, per component: `[{ref, options?, parts?}]`, the values of its options and the part in
+ * each position of its lines with alternatives (in order); left out when there is none.
+ */
 export function choicesView(
 	parts: Map<number, { ref: string; options: OptionDef[] }>,
 	picks: Map<number, number[]>,
-): { ref: string; options: Record<string, string> }[] | undefined {
-	const list = [...picks].flatMap(([partId, ids]) => {
+	components: Map<number, number[]> = new Map(),
+): { ref: string; options?: Record<string, string>; parts?: string[] }[] | undefined {
+	const byPart = new Map<number, { ref: string; options?: Record<string, string>; parts?: string[] }>();
+	for (const [partId, ids] of picks) {
 		const part = parts.get(partId);
 		const options = part ? optionsView(part.options, keyOf(ids)) : undefined;
-		return part && options ? [{ ref: part.ref, options }] : [];
-	});
+		if (part && options) byPart.set(partId, { ref: part.ref, options });
+	}
+	for (const [partId, ids] of components) {
+		const part = parts.get(partId);
+		const refs = ids.flatMap((id) => parts.get(id)?.ref ?? []);
+		if (part && refs.length) byPart.set(partId, { ...(byPart.get(partId) ?? { ref: part.ref }), parts: refs });
+	}
+	const list = [...byPart.values()];
 	return list.length ? list : undefined;
 }
 

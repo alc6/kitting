@@ -210,6 +210,21 @@ export function deletePartStatement(db: Db, partId: number) {
 	return db.delete(parts).where(eq(parts.id, partId));
 }
 
+/**
+ * True when a recipe line lists the part as an alternative, or a build chose it for a position (D219, D220): such a part
+ * cannot be deleted. The ids sit in text lists, so no foreign key guards them.
+ */
+export async function namedInComponentChoices(db: Db, partId: number): Promise<boolean> {
+	const rows = await db.all<{ hit: number }>(sql`
+		SELECT 1 AS hit FROM assembly_lines l, json_each('[' || l.alternative_part_ids || ']') j
+		WHERE l.alternative_part_ids IS NOT NULL AND CAST(j.value AS INTEGER) = ${partId}
+		UNION ALL
+		SELECT 1 FROM build_component_choices c, json_each('[' || c.chosen_part_ids || ']') j
+		WHERE CAST(j.value AS INTEGER) = ${partId}
+		LIMIT 1`);
+	return rows.length > 0;
+}
+
 /** Business rules shared by the form and the CSV import. Returns field -> error key. */
 export function partRuleErrors(
 	d: { kind: PartKind; trackSerial: boolean; minStockMilli?: number | null },

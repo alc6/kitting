@@ -13,6 +13,7 @@ import {
 	planSize,
 	positionRect,
 } from "../src/domain/storage";
+import { readingGridCm } from "../src/views/storage";
 import { loadDemo, NOT_ADMIN, one, partId, postForm, request, rows, setRole, TESTER, testDb } from "./helpers";
 
 const rack = (front: PlanUnit["front"]): PlanUnit => ({
@@ -539,6 +540,13 @@ describe("the part's Location tab", () => {
 });
 
 describe("the plan's square size and main area (D209)", () => {
+	it("states the grid the reading plan draws, not the square size", () => {
+		// Squares that divide a metre: only the metres are drawn. Others: every second line.
+		expect([5, 10, 25, 50, 100].map(readingGridCm)).toEqual([100, 100, 100, 100, 100]);
+		expect(readingGridCm(30)).toBe(60);
+		expect(readingGridCm(40)).toBe(400);
+	});
+
 	const save = (over: Record<string, string> = {}, env = {}) =>
 		postForm("/locations/plan-settings", { square_cm: "50", width_m: "", depth_m: "", ...over }, env);
 	const unitAt = (code: string) => one("SELECT col, row, width, depth FROM storage_units WHERE code = ?", code);
@@ -577,12 +585,12 @@ describe("the plan's square size and main area (D209)", () => {
 		);
 		expect(set.summary).toBe("Change the settings of the workshop plan");
 		expect(await one("SELECT updated_by FROM storage_units WHERE code = 'A'")).toEqual({ updated_by: TESTER });
-		// The hints state the size; the form shows it back.
-		expect(await (await request("/locations")).text()).toContain("1 square = 0.25 m.");
+		// The hints state the size; the form shows it back. The plan shown for reading draws only the metres.
+		expect(await (await request("/locations")).text()).toContain("One grid cell = 1 m.");
 		expect(await (await request("/locations/new")).text()).toContain("In squares of 0.25 m");
 		expect(await (await request("/locations/plan-settings")).text()).toContain('value="25"');
 		const fr = await request("/locations", { headers: { Cookie: "kitting_lang=fr" } });
-		expect(await fr.text()).toContain("1 carreau = 0,25 m.");
+		expect(await fr.text()).toContain("Une case de la grille = 1 m.");
 		// Undoing it (an admin action) brings back the squares and the units.
 		expect(await revertChangeSet(testDb(), admin, set.id, undo)).toMatchObject({ ok: true });
 		expect(await unitAt("A")).toEqual({ col: 1, row: 3, width: 10, depth: 2 });
@@ -781,7 +789,7 @@ describe("the plan's square size and main area (D209)", () => {
 		expect(await (await request("/locations/plan-settings", {}, NOT_ADMIN)).text()).toContain('value="25"');
 		const page = await (await request("/locations", {}, NOT_ADMIN)).text();
 		expect(page).toContain("Plan settings");
-		expect(page).toContain("1 square = 0.25 m.");
+		expect(page).toContain("One grid cell = 1 m.");
 		expect(await one("SELECT summary FROM change_sets ORDER BY id DESC LIMIT 1")).toEqual({
 			summary: "Change the settings of the workshop plan",
 		});

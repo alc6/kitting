@@ -300,6 +300,7 @@ const HIDDEN_FIELDS: Record<string, readonly string[]> = {
 	part_options: ["part_id"],
 	part_option_values: ["option_id"],
 	build_option_choices: ["build_id", "part_id"],
+	build_component_choices: ["build_id", "part_id"],
 };
 
 export type FieldChange = { column: string; before: unknown; after: unknown };
@@ -366,11 +367,17 @@ export const REFERENCE_COLUMNS: Record<string, string> = {
 	room_id: "storage_units",
 };
 
-/** Columns holding option keys (D184): value ids, or option ids for the options chosen per build. */
-export const KEY_COLUMNS: Record<string, "part_option_values" | "part_options"> = {
+/**
+ * Columns holding id lists: option keys (D184: value ids, or option ids for the options chosen per build), and the
+ * lists of part ids of a recipe line's alternatives and a build's chosen components (D219, D220), whose order and
+ * repeats are kept.
+ */
+export const KEY_COLUMNS: Record<string, "part_option_values" | "part_options" | "parts"> = {
 	option_values: "part_option_values",
 	fixed_option_values: "part_option_values",
 	chosen_option_ids: "part_options",
+	alternative_part_ids: "parts",
+	chosen_part_ids: "parts",
 };
 
 /** A key as names: "Colour: white · Size: L" (values), or "Colour · Size" (options). */
@@ -427,6 +434,7 @@ export function rowName(table: string, row: Snapshot | null, labels: Labels): st
 		case "part_option_values":
 			return `${s("name")} (${labelOf(labels, "part_options", row.option_id)})`;
 		case "build_option_choices":
+		case "build_component_choices":
 			return `${labelOf(labels, "parts", row.part_id)} (${labelOf(labels, "builds", row.build_id)})`;
 		case "storage_units":
 			return s("code");

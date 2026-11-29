@@ -7,6 +7,7 @@ import { MCP_SCOPES } from "../src/domain/mcp-scopes";
 import { type Access, PERMISSIONS } from "../src/domain/permissions";
 import { revertChangeSet } from "../src/domain/revert";
 import { TOOL_BY_NAME, TOOLS } from "../src/mcp/tools";
+import { bookcase, insertRecipe } from "./alternatives-fixture";
 import {
 	assemblyId,
 	changeSql,
@@ -2214,5 +2215,291 @@ describe("tools with part options", () => {
 		);
 		await refused({ ref: "NL-SCREW", fixed: { Colour: "black" } }, "line 1 (NL-SCREW) fixed: This part has no options");
 		await refused({ ref: "NL-SCREW", choose: ["Colour"] }, "line 1 (NL-SCREW) choose: This part has no options");
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Alternatives on a recipe line and the parts a build chooses (D219–D225): the bookcase of test/alternatives-fixture.ts
+
+describe("alternatives over MCP", () => {
+	const WRITE = ["catalog:read", "catalog:write", "builds:read", "builds:write"];
+	const shelves = (f: Awaited<ReturnType<typeof bookcase>>) => `${f.small},${f.large}`;
+	const storedAlternatives = (assemblyId: number) =>
+		rows<{ ref: string; a: string | null }>(
+			`SELECT p.ref, l.alternative_part_ids AS a FROM assembly_lines l JOIN parts p ON p.id = l.component_part_id
+			 WHERE l.assembly_id = ? ORDER BY l.position`,
+			assemblyId,
+		);
+
+	it("sets the alternatives of a line, keeps them when a line is sent without, and clears them with []", async () => {
+		const f = await bookcase();
+		await insertPart("SHELF-XL", "buy", { costCents: 500 });
+		const token = await connect(WRITE);
+		// The recipe is active: the lines go on a draft revision.
+		const first = await write(token, "set_assembly_lines", {
+			assembly: "BOOKCASE",
+			lines: [
+				{ ref: "FRAME", qty: "1" },
+				{ ref: "SHELF-M", qty: "5", alternatives: ["shelf-l", "SHELF-XL"] },
+			],
+		});
+		expect(first.data.new_revision).toBe(true);
+		expect(first.data.lines).toEqual([
+			{ ref: "FRAME", qty: "1" },
+			{ ref: "SHELF-M", qty: "5", alternatives: ["SHELF-L", "SHELF-XL"] },
+		]);
+		const draft = (first.data.assembly as { assembly_id: number }).assembly_id;
+		expect((await storedAlternatives(draft)).map((l) => l.a)).toEqual([null, `${f.large},${await partId("SHELF-XL")}`]);
+		// The active recipe is untouched.
+		expect((await storedAlternatives(f.assemblyId))[1]?.a).toBe(shelves(f));
+		const set = await one<{ id: number; summary: string }>(
+			"SELECT id, summary FROM change_sets ORDER BY id DESC LIMIT 1",
+		);
+		expect(await undo(set.id)).toMatchObject({ ok: true });
+		expect(await rows("SELECT id FROM assemblies WHERE id = ?", draft)).toEqual([]);
+
+		// On a draft, in place: a line sent without alternatives keeps those of the line it replaces; [] clears them.
+		const second = await write(token, "set_assembly_lines", {
+			assembly: "BOOKCASE",
+			lines: [
+				{ ref: "FRAME", qty: "1" },
+				{ ref: "SHELF-M", qty: "5", alternatives: ["SHELF-S"] },
+			],
+		});
+		const revision = (second.data.assembly as { revision: string }).revision;
+		const kept = await write(token, "set_assembly_lines", {
+			assembly: "BOOKCASE",
+			revision,
+			lines: [
+				{ ref: "SHELF-M", qty: "4" },
+				{ ref: "FRAME", qty: "1" },
+			],
+		});
+		expect(kept.data.lines).toEqual([
+			{ ref: "SHELF-M", qty: "4", alternatives: ["SHELF-S"] },
+			{ ref: "FRAME", qty: "1" },
+		]);
+		const cleared = await write(token, "set_assembly_lines", {
+			assembly: "BOOKCASE",
+			revision,
+			lines: [
+				{ ref: "SHELF-M", qty: "4.5", alternatives: [] },
+				{ ref: "FRAME", qty: "1" },
+			],
+		});
+		expect(cleared.data.lines).toEqual([
+			{ ref: "SHELF-M", qty: "4.5" },
+			{ ref: "FRAME", qty: "1" },
+		]);
+	});
+
+	it("refuses what the editor refuses, naming the line, and saves nothing", async () => {
+		const f = await bookcase();
+		await insertPart("BY-THE-METRE", "buy", { unit: "m" });
+		const old = await insertPart("OLD", "buy");
+		await seedSql(stmt("UPDATE parts SET archived = 1 WHERE id = ?", old));
+		const token = await connect(WRITE);
+		const before = await rows("SELECT id FROM assemblies");
+		const refused = async (qty: string, alternatives: string[], text: string) => {
+			const res = await callTool(token, "set_assembly_lines", {
+				assembly: "BOOKCASE",
+				lines: [
+					{ ref: "FRAME", qty: "1" },
+					{ ref: "SHELF-M", qty, alternatives },
+				],
+			});
+			expect(res.isError, `${qty} ${alternatives}`).toBe(true);
+			expect(res.text).toContain("Refused, nothing was changed.");
+			expect(res.text).toContain(text);
+		};
+		await refused("5", ["NOPE"], "line 2 (SHELF-M) alternatives NOPE: Unknown part reference “NOPE”.");
+		await refused("5", ["OLD"], "alternatives OLD: This part is archived.");
+		await refused("5", ["SHELF-M"], "alternatives SHELF-M: This is the line's own component.");
+		await refused(
+			"5",
+			["SHELF-S", "shelf-s"],
+			"alternatives shelf-s: This part is already an alternative of this line.",
+		);
+		await refused("5", ["BY-THE-METRE"], "same unit as the component (pcs)");
+		await refused("5", ["BOOKCASE"], "alternatives BOOKCASE: This would create a cycle");
+		await refused(
+			"2.5",
+			["SHELF-S"],
+			"alternatives SHELF-S: A line with alternatives takes a whole quantity from 1 to 24.",
+		);
+		await refused("25", ["SHELF-S"], "takes a whole quantity from 1 to 24");
+		// Kept alternatives cannot stay on a quantity they cannot take.
+		const kept = await callTool(token, "set_assembly_lines", {
+			assembly: "BOOKCASE",
+			lines: [
+				{ ref: "FRAME", qty: "1" },
+				{ ref: "SHELF-M", qty: "2.5" },
+			],
+		});
+		expect(kept.text).toContain("line 2 (SHELF-M) qty: A line with alternatives takes a whole quantity from 1 to 24.");
+		expect(await rows("SELECT id FROM assemblies")).toEqual(before);
+		expect((await storedAlternatives(f.assemblyId))[1]?.a).toBe(shelves(f));
+	});
+
+	it("plans a build with the part of each position, stored, followed by completion, and undone as one change set", async () => {
+		const f = await bookcase();
+		for (const p of [f.small, f.medium, f.large, f.frame, f.door])
+			await seedSql(
+				stmt(
+					"INSERT INTO stock_moves (part_id, qty_milli, reason, by, created_by, updated_by) VALUES (?, 10000, 'adjust', 's', 's', 's')",
+					p,
+				),
+			);
+		const token = await connect(WRITE);
+		const parts = ["SHELF-L", "shelf-m", "SHELF-M", "SHELF-M", "SHELF-S"];
+		const planned = await write(token, "plan_build", { ref: "BOOKCASE", choices: [{ ref: "SHELF-M", parts }] });
+		expect(planned.data.build).toMatchObject({
+			part: "BOOKCASE",
+			choices: [{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-M", "SHELF-M", "SHELF-M", "SHELF-S"] }],
+		});
+		expect(await rows("SELECT chosen_part_ids AS c FROM build_component_choices")).toEqual([
+			{ c: `${f.large},${f.medium},${f.medium},${f.medium},${f.small}` },
+		]);
+		const number = (planned.data.build as { number: string }).number;
+		// get_build: the choice, and the pick list follows it.
+		const open = await callTool(token, "get_build", { number });
+		expect((open.data.build as { choices: unknown }).choices).toEqual([
+			{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-M", "SHELF-M", "SHELF-M", "SHELF-S"] },
+		]);
+		const pick = Object.fromEntries((open.data.pick_list as { ref: string; qty: string }[]).map((r) => [r.ref, r.qty]));
+		expect(pick).toEqual({ DOOR: "1", FRAME: "1", "SHELF-S": "1", "SHELF-M": "3", "SHELF-L": "1" });
+		const done = await write(token, "complete_build", { number });
+		expect(done.data.build).toBeDefined();
+		expect(
+			await rows(
+				"SELECT p.ref, m.qty_milli AS q FROM stock_moves m JOIN parts p ON p.id = m.part_id WHERE m.reason = 'build_consume' AND p.ref LIKE 'SHELF-%' ORDER BY p.ref",
+			),
+		).toEqual([
+			{ ref: "SHELF-L", q: -1000 },
+			{ ref: "SHELF-M", q: -3000 },
+			{ ref: "SHELF-S", q: -1000 },
+		]);
+		expect(
+			(await one<{ u: number }>("SELECT unit_cost_cents AS u FROM stock_moves WHERE reason = 'build_output'")).u,
+		).toBe(3250);
+		const finished = await callTool(token, "get_build", { number });
+		expect((finished.data.build as { choices: unknown[] }).choices).toHaveLength(1);
+	});
+
+	it("undoes a planned build with its parts in one change set", async () => {
+		await bookcase();
+		const token = await connect(WRITE);
+		await write(token, "plan_build", {
+			ref: "BOOKCASE",
+			choices: [{ ref: "SHELF-M", parts: ["SHELF-S", "SHELF-S", "SHELF-S", "SHELF-S", "SHELF-S"] }],
+		});
+		const set = await one<{ id: number }>("SELECT id FROM change_sets WHERE summary LIKE 'Plan build%'");
+		expect(await undo(set.id)).toMatchObject({ ok: true });
+		expect(await rows("SELECT id FROM builds")).toEqual([]);
+		expect(await rows("SELECT id FROM build_component_choices")).toEqual([]);
+	});
+
+	it("records a finished build with the parts of the positions", async () => {
+		const f = await bookcase();
+		for (const p of [f.small, f.medium, f.large, f.frame, f.door])
+			await seedSql(
+				stmt(
+					"INSERT INTO stock_moves (part_id, qty_milli, reason, by, created_by, updated_by) VALUES (?, 10000, 'adjust', 's', 's', 's')",
+					p,
+				),
+			);
+		const token = await connect(WRITE);
+		const r = await write(token, "record_build", {
+			ref: "BOOKCASE",
+			choices: [{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-L", "SHELF-L", "SHELF-L", "SHELF-L"] }],
+		});
+		expect((r.data.build as { choices: unknown[] }).choices).toEqual([
+			{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-L", "SHELF-L", "SHELF-L", "SHELF-L"] },
+		]);
+		expect(
+			await rows(
+				"SELECT m.qty_milli AS q FROM stock_moves m JOIN parts p ON p.id = m.part_id WHERE m.reason = 'build_consume' AND p.ref = 'SHELF-L'",
+			),
+		).toEqual([{ q: -5000 }]);
+	});
+
+	it("takes the component for a build that gives no choice, and refuses a wrong choice with the reasons", async () => {
+		const f = await bookcase();
+		const token = await connect(WRITE);
+		const plain = await write(token, "plan_build", { ref: "BOOKCASE" });
+		expect((plain.data.build as { choices: unknown[] }).choices).toEqual([
+			{ ref: "SHELF-M", parts: ["SHELF-M", "SHELF-M", "SHELF-M", "SHELF-M", "SHELF-M"] },
+		]);
+		const refused = async (choices: unknown[], text: string) => {
+			const res = await callTool(token, "plan_build", { ref: "BOOKCASE", choices });
+			expect(res.isError, JSON.stringify(choices)).toBe(true);
+			expect(res.text).toContain(text);
+		};
+		await refused(
+			[{ ref: "FRAME", parts: ["FRAME"] }],
+			"choices FRAME: no recipe line of this assembly has alternatives for FRAME.",
+		);
+		await refused(
+			[{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-M"] }],
+			"choices SHELF-M: give 5 parts in parts, one per position of the line (2 given).",
+		);
+		await refused(
+			[{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-M", "SHELF-M", "SHELF-M", "FRAME"] }],
+			"choices SHELF-M: position 5: FRAME is not one of the parts this line accepts (SHELF-M, SHELF-S, SHELF-L).",
+		);
+		await refused(
+			[{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-M", "SHELF-M", "SHELF-M", "NOPE"] }],
+			"position 5: NOPE is not one of the parts",
+		);
+		await refused(
+			[
+				{ ref: "SHELF-M", parts: ["SHELF-M", "SHELF-M", "SHELF-M", "SHELF-M", "SHELF-M"] },
+				{ ref: "shelf-m", parts: ["SHELF-M", "SHELF-M", "SHELF-M", "SHELF-M", "SHELF-M"] },
+			],
+			"choices shelf-m: listed twice.",
+		);
+		// An entry with neither options nor parts is refused by the input schema.
+		const bare = await callTool(token, "plan_build", { ref: "BOOKCASE", choices: [{ ref: "SHELF-M" }] });
+		expect(bare.isError).toBe(true);
+		expect(bare.text).toContain("Give options, parts, or both.");
+		expect(await rows("SELECT number FROM builds")).toHaveLength(1);
+		expect(f.product).toBeGreaterThan(0);
+	});
+
+	it("names a sub-assembly built in place of a chosen part by its path (line-part)", async () => {
+		const f = await bookcase();
+		const sheet = await insertPart("SHEET", "buy", { costCents: 100 });
+		await seedSql(stmt("UPDATE parts SET kind = 'make' WHERE id = ?", f.large));
+		await insertRecipe(f.large, [{ component: sheet, qtyMilli: 2000 }]);
+		await seedSql(
+			stmt(
+				"INSERT INTO stock_moves (part_id, qty_milli, reason, by, created_by, updated_by) VALUES (?, 5000, 'adjust', 's', 's', 's')",
+				f.large,
+			),
+		);
+		for (const p of [f.medium, f.frame, f.door, sheet])
+			await seedSql(
+				stmt(
+					"INSERT INTO stock_moves (part_id, qty_milli, reason, by, created_by, updated_by) VALUES (?, 10000, 'adjust', 's', 's', 's')",
+					p,
+				),
+			);
+		const token = await connect(WRITE);
+		const planned = await write(token, "plan_build", {
+			ref: "BOOKCASE",
+			choices: [{ ref: "SHELF-M", parts: ["SHELF-L", "SHELF-L", "SHELF-M", "SHELF-M", "SHELF-M"] }],
+		});
+		const number = (planned.data.build as { number: string }).number;
+		const path = `${f.shelfLine}-${f.large}`;
+		const bad = await callTool(token, "complete_build", { number, sub_assemblies: [{ path: "12-x", mode: "build" }] });
+		expect(bad.isError).toBe(true);
+		const ok = await write(token, "complete_build", { number, sub_assemblies: [{ path, mode: "build" }] });
+		expect(ok.data.build).toBeDefined();
+		// Built now from its sheets rather than taken from stock.
+		expect(
+			await rows(
+				"SELECT m.qty_milli AS q FROM stock_moves m JOIN parts p ON p.id = m.part_id WHERE m.reason = 'build_consume' AND p.ref = 'SHEET'",
+			),
+		).toEqual([{ q: -4000 }]);
 	});
 });

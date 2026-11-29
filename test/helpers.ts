@@ -29,6 +29,7 @@ const TABLES = [
 	"build_lines",
 	"build_machine_times",
 	"build_option_choices",
+	"build_component_choices",
 	"builds",
 	"deliveries",
 	"po_lines",

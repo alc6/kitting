@@ -198,3 +198,24 @@ reconnecting the app with the scope ticked if the role allows it.
 
    A serial that is not in stock (never built here, or already delivered) is refused: say so, and look it up with
    `list_moves` before anything else.
+
+## 12. A bookcase with five shelves, in the order asked for (alternatives)
+
+**User:** Build one bookcase: shelves L, M, M, M, S, top to bottom.
+
+1. `search_parts({ "query": "bookcase" })` finds `BOOKCASE` (make). `get_assembly({ "assembly": "BOOKCASE" })`: the line
+   `SHELF-M` × 5 has `alternatives` `SHELF-S` and `SHELF-L`, and `cost` gives `unit_cost` 32.00 for the standard
+   composition (five `SHELF-M`) with `unit_cost_min` 27.00 and `unit_cost_max` 39.50.
+2. The five positions are the five units of the line. L, M, M, M and S are the component or its alternatives, so
+   the choice fits.
+
+   > **Claude:** I'll plan one bookcase with the shelves, top to bottom, L, M, M, M, S (one L, three M, one S).
+   > With the shelves' standard costs that is 32.50 against 32.00 for five M. Shall I plan it?
+
+3. After a yes: `plan_build({ "ref": "BOOKCASE", "choices": [{ "ref": "SHELF-M", "parts": ["SHELF-L", "SHELF-M",
+   "SHELF-M", "SHELF-M", "SHELF-S"] }] })`. The result has the build number, `choices` with the `parts` in order and
+   the undo link.
+4. `get_build({ "number": "B-0001" })`: `pick_list` asks for 1 `SHELF-L`, 3 `SHELF-M` and 1 `SHELF-S` (and the frame
+   and door), not five `SHELF-M`. `get_shortages({})` counts the same parts.
+5. A part that is not an alternative of the line (a `SHELF-XS`) is refused with the parts the line accepts: the
+   recipe has to change first, with `set_assembly_lines` (a new draft revision) and its `alternatives`.

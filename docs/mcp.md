@@ -56,6 +56,12 @@ Parts with options (a colour, a size) are handled by the same tools: they take a
 name → value, such as `{"Colour": "white"}`, for stock, builds, shortages and purchase orders (D193). Defining a part's
 options is done in the app.
 
+A recipe line can list **alternatives**, the parts that may take its component's place (D219, D224). `get_assembly`
+shows them on the line, with the cost range they allow; `set_assembly_lines` takes `alternatives` per line; `plan_build`
+and `record_build` take, in `choices`, the `parts` of a component's positions in order (`["SHELF-L", "SHELF-M",
+"SHELF-M", "SHELF-M", "SHELF-S"]`), and `get_build` returns them. The pick list, shortages and completion follow
+the choice; `explode_assembly` stays on the standard composition.
+
 Where parts are kept (D208) is read with `get_location`: a part's bin and the way to it (`A-3-3 › S1-2-1`), what a
 bin, unit or room holds, or the whole plan with the stocked parts not put away yet. `get_part` gives the part's
 location too, and `update_part` sets it (`location`: a bin code and a note). Drawing the plan stays in the app.

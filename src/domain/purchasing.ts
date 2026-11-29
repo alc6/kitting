@@ -32,7 +32,7 @@ import {
 	missingValues,
 	walkTree,
 } from "./assembly-graph";
-import { OPEN_STATUSES, openBuildPicks } from "./builds";
+import { OPEN_STATUSES, openBuildComponents, openBuildPicks } from "./builds";
 import { type PoCharges, spreadCharges } from "./landed-cost";
 import { NO_TERMS, type OfferTerms, offersByPart, poUnitPrice } from "./offers";
 import { idsOf, keyLabel, keyValues, type OptionKey, splitStockKey, stockKey } from "./option-keys";
@@ -181,7 +181,7 @@ function* subBuilds(node: ExplodedNode): Generator<ExplodedNode> {
  * each build explodes in its values and with the values chosen for it.
  */
 export async function computeShortages(db: Db): Promise<Shortages> {
-	const [graph, onHand, onOrder, open, partRows, offers, active, picks] = await Promise.all([
+	const [graph, onHand, onOrder, open, partRows, offers, active, picks, components] = await Promise.all([
 		loadGraph(db),
 		onHandByKey(db),
 		onOrderMap(db),
@@ -205,6 +205,7 @@ export async function computeShortages(db: Db): Promise<Shortages> {
 			.where(eq(machines.status, "active"))
 			.groupBy(machines.machineTypeId),
 		openBuildPicks(db),
+		openBuildComponents(db),
 	]);
 	const preferredSupplier = new Map(partRows.map((p) => [p.id, p.supplierId]));
 	// Stock to come from the open builds (D156): what they will make is available to the builds that need it.
@@ -245,6 +246,7 @@ export async function computeShortages(db: Db): Promise<Shortages> {
 			available,
 			values: idsOf(b.optionValues),
 			picks: picks.get(b.id),
+			components: components.get(b.id),
 		});
 		for (const m of missingValues(ex)) {
 			const k = `${m.part.id}|${m.option}|${m.value}`;

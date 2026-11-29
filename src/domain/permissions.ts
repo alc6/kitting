@@ -139,6 +139,8 @@ export const MONEY_COLUMNS: ReadonlySet<string> = new Set([
 	"average_unit_cost",
 	"average_value",
 	"planned_cost",
+	"planned_cost_min",
+	"planned_cost_max",
 	"planned_margin",
 	"planned_rate_pct",
 	"planned_markup_pct",

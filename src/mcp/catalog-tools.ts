@@ -1,11 +1,15 @@
 // catalog:write tools (D127): parts, suppliers and assemblies, through the same validation and statement builders as
 // the pages. Assemblies change only through draft revisions: set_assembly_lines never edits an active assembly in place, and
 // activate_assembly is the separate, explicit step (D128).
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { type Assembly, assemblies, PART_KINDS, type Part } from "../db/schema";
+import { type Assembly, assemblies, PART_KINDS, type Part, parts } from "../db/schema";
 import {
+	ALTERNATIVES_QTY_VARS,
+	type AlternativeProblem,
 	activateStatements,
+	alternativeError,
+	alternativesQtyOk,
 	archivedAssemblyCycles,
 	assemblyInput,
 	assemblyLabel,
@@ -45,6 +49,7 @@ import {
 } from "../domain/suppliers";
 import { fmt } from "../i18n";
 import type { Statement } from "../lib/db";
+import { chunks } from "../lib/sql";
 import { formatQtyInput } from "../lib/units";
 import { validate } from "../lib/validation";
 import type { Db } from "../types";
@@ -352,10 +357,16 @@ async function newRevisionLabel(db: Db, assembly: Assembly): Promise<string> {
 async function linesView(db: Db, assemblyId: number) {
 	const lines = await getAssemblyLines(db, assemblyId);
 	const options = await loadOptions(db, [...new Set(lines.map((l) => l.partId))]);
+	const refs = new Map<number, string>();
+	for (const ids of chunks([...new Set(lines.flatMap((l) => idsOf(l.alternativePartIds)))]))
+		for (const r of await db.select({ id: parts.id, ref: parts.ref }).from(parts).where(inArray(parts.id, ids)))
+			refs.set(r.id, r.ref);
 	return lines.map((l) => ({
 		ref: l.ref,
 		qtyMilli: l.qtyMilli,
 		notes: l.notes || undefined,
+		// The parts that may take its component's place in a build (D219), in order.
+		alternatives: l.alternativePartIds ? idsOf(l.alternativePartIds).flatMap((id) => refs.get(id) ?? []) : undefined,
 		// What the line does with its component's options (D186): the rest follows the build.
 		...rulesView(options.get(l.partId) ?? [], idsOf(l.fixedOptionValues), idsOf(l.chosenOptionIds)),
 	}));
@@ -424,7 +435,7 @@ const setAssemblyLines = tool({
 	name: "set_assembly_lines",
 	title: "Set the lines of an assembly",
 	description:
-		"Replaces all the lines of an assembly at once, in the given order (a line's fixed and choose give its component's options a rule, and an option named in neither follows the build; a line sent without both keeps the rules of the same component's line it replaces, and fixed: {} with choose: [] resets them), with the editor's checks on every line (known part, not archived, whole units for serial-tracked parts, no cycle); nothing changes if one line is refused. An active assembly is never edited in place: a new draft revision is created with these lines (and the active one's production settings and own selling price), and the active one stays as it is until you call activate_assembly on the new revision. Archived assemblies are read-only.",
+		"Replaces all the lines of an assembly at once, in the given order (a line's fixed and choose give its component's options a rule, and an option named in neither follows the build; a line sent without both keeps the rules of the same component's line it replaces, and fixed: {} with choose: [] resets them; a line's alternatives are the parts that may take its component's place in a build, one per position of its whole quantity of 1 to 24 units, checked as the editor does: a line sent without alternatives keeps those of the same component's line it replaces, and alternatives: [] clears them), with the editor's checks on every line (known part, not archived, whole units for serial-tracked parts, no cycle); nothing changes if one line is refused. An active assembly is never edited in place: a new draft revision is created with these lines (and the active one's production settings and own selling price), and the active one stays as it is until you call activate_assembly on the new revision. Archived assemblies are read-only.",
 	rule: { scope: "catalog:write", action: "assemblies.edit" },
 	annotations: writes({ destructive: true, idempotent: false }),
 	input: z.object({
@@ -438,6 +449,13 @@ const setAssemblyLines = tool({
 					),
 					fixed: fixedInput,
 					choose: chooseInput,
+					alternatives: z
+						.array(partRef)
+						.max(100)
+						.optional()
+						.describe(
+							'Parts that may take the component\'s place in a build, in the order to show them, e.g. ["SHELF-S", "SHELF-L"]: the same unit as the component, not archived, each once. The line\'s quantity must be a whole number of units from 1 to 24 (each unit is a position a build fills). Left out keeps those of the same component\'s line it replaces; [] clears them.',
+						),
 					notes: z.string().max(500).default(""),
 				}),
 			)
@@ -451,20 +469,22 @@ const setAssemblyLines = tool({
 			throw new ToolError(
 				`Assembly ${label} is archived: ${errorMessage("assembly_archived")} Copy it with new_assembly_revision.`,
 			);
-		const lines: { componentPartId: number; qtyMilli: number; notes: string; options: LineOptions }[] = [];
+		const lines: {
+			componentPartId: number;
+			qtyMilli: number;
+			notes: string;
+			options: LineOptions;
+			alternativeIds: number[];
+		}[] = [];
 		const problems: string[] = [];
 		// A line sent without fixed or choose keeps the rules of the same component's line it replaces (the first for
 		// the first, the second for the second…), as assemblies.csv does without its options column (D192, D193).
 		const previous = await getAssemblyLines(ctx.db, assembly.id);
 		const seen = new Map<number, number>();
-		const keptRules = (componentId: number): LineOptions => {
+		const keptLine = (componentId: number) => {
 			const n = seen.get(componentId) ?? 0;
 			seen.set(componentId, n + 1);
-			const old = previous.filter((p) => p.partId === componentId)[n];
-			return {
-				fixedValueIds: idsOf(old?.fixedOptionValues ?? null),
-				chosenOptionIds: idsOf(old?.chosenOptionIds ?? null),
-			};
+			return previous.filter((p) => p.partId === componentId)[n];
 		};
 		for (const [i, l] of a.lines.entries()) {
 			const at = `line ${i + 1} (${l.ref})`;
@@ -478,12 +498,47 @@ const setAssemblyLines = tool({
 			if (problem) problems.push(`${at} ${problem.field}: ${errorMessage(problem.key, problem.vars)}`);
 			else if (component) {
 				try {
-					const kept = keptRules(component.id);
+					const old = keptLine(component.id);
+					const kept: LineOptions = {
+						fixedValueIds: idsOf(old?.fixedOptionValues ?? null),
+						chosenOptionIds: idsOf(old?.chosenOptionIds ?? null),
+					};
 					const options =
 						l.fixed === undefined && l.choose === undefined
 							? kept
 							: lineRules(await optionsOf(ctx.db, component.id), l.fixed, l.choose, at);
-					lines.push({ componentPartId: component.id, qtyMilli: v.data.qty, notes: v.data.notes, options });
+					// The alternatives (D219, D224): as the editor checks each one; left out keeps the replaced line's.
+					const alternativeIds: number[] = [];
+					if (l.alternatives === undefined) {
+						alternativeIds.push(...idsOf(old?.alternativePartIds ?? null));
+						if (alternativeIds.length && !alternativesQtyOk(v.data.qty))
+							problems.push(`${at} qty: ${errorMessage("alternatives_whole_qty", ALTERNATIVES_QTY_VARS)}`);
+					} else {
+						for (const altRef of l.alternatives) {
+							const candidate = await findPart(ctx.db, altRef);
+							const problem: AlternativeProblem | null = await alternativeError(
+								ctx.db,
+								part,
+								{ component, qtyMilli: v.data.qty, alternativeIds },
+								candidate,
+								altRef,
+							);
+							if (problem || !candidate) {
+								problems.push(
+									`${at} alternatives ${altRef}: ${errorMessage(problem?.key ?? "invalid", problem?.vars)}`,
+								);
+								break;
+							}
+							alternativeIds.push(candidate.id);
+						}
+					}
+					lines.push({
+						componentPartId: component.id,
+						qtyMilli: v.data.qty,
+						notes: v.data.notes,
+						options,
+						alternativeIds,
+					});
 				} catch (err) {
 					if (!(err instanceof ToolError)) throw err;
 					problems.push(err.message);

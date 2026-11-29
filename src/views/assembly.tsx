@@ -1,6 +1,8 @@
 import type { AssemblyStatus } from "../db/schema";
-import { type Cost, centsOf } from "../domain/assembly-graph";
+import { type Cost, type CostRange, centsOf } from "../domain/assembly-graph";
 import { fmt } from "../i18n";
+import { cn } from "../lib/cn";
+import { formatMoney } from "../lib/units";
 import { useApp } from "./context";
 import { Money } from "./ui";
 
@@ -43,6 +45,27 @@ export function CostView(props: {
 					</abbr>
 				)
 			) : null}
+		</span>
+	);
+}
+
+/**
+ * The range a recipe's unit cost may take, "€x – €y depending on the components chosen" (D222), in muted text under the
+ * cost. Nothing for a user who may not see costs, nor when the choice cannot change the cost.
+ */
+export function CostRangeNote(props: { range: CostRange | null | undefined; class?: string }) {
+	const { t, seeCosts, locale, currency } = useApp();
+	const r = props.range;
+	if (!seeCosts || !r) return null;
+	const min = centsOf(r.minMillicents);
+	const max = centsOf(r.maxMillicents);
+	if (min === max) return null;
+	return (
+		<span class={cn("block text-xs font-normal text-muted-foreground", props.class)}>
+			{fmt(t.assemblies.costRange, {
+				min: formatMoney(min, locale, currency),
+				max: formatMoney(max, locale, currency),
+			})}
 		</span>
 	);
 }

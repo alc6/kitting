@@ -35,6 +35,11 @@ worked conversations in [references/examples.md](references/examples.md).
   value name), **fixed** to a value (`fixed`), or **chosen when planned** (`choose`: the build asks). Writing on a
   part with options always needs a value of every option: never assume the default, ask. Defining options on a part
   is done in the app, not over MCP.
+- **Alternatives**: a recipe line (5 × `SHELF-M`) can list other parts that may take its component's place
+  (`alternatives`: `SHELF-S`, `SHELF-L`). Each unit of the line is a **position**, and a build says which part goes
+  in each (`choices` with `parts`, in order: "L, M, M, M, S"). The recipe's own cost and tree stay on the line's
+  component (the standard composition); the pick list, shortages, completion and actual cost follow what the build
+  chose. Only a whole quantity of 1 to 24 can have alternatives. An option is another thing: a value of the same part.
 - **Batches**: an assembly can make several units at once (`batch`, e.g. 24 parts per print plate); its lines are then
   the quantities for the whole batch, and a build of any quantity takes line × quantity / batch (rounded up). Plan in
   batches with `plan_build`'s `batches`. The batch belongs to a revision: change it with `set_assembly_production`,
@@ -149,6 +154,21 @@ need, so use `create_po`.
    `options` tells lines of the same part apart); `complete_build` uses the values stored on the build (`serials`
    take `options` only when the same part is consumed in several values).
 
+### Plan a build of a product whose recipe has alternatives
+"Build a bookcase with the shelves L, M, M, M, S, top to bottom." The recipe line (`get_assembly`) shows
+`alternatives`; `unit_cost_min` and `unit_cost_max` in `cost` say what the choice can do to the price.
+1. `get_assembly` on the product: find the lines that have `alternatives` (the line's `ref` is the component; the
+   positions are its `qty`, and its `notes` may say how they are ordered). If the user's choice names a part that is
+   neither the component nor one of the alternatives, say so: the recipe must change first (`set_assembly_lines` with
+   `alternatives`, see "Change an assembly safely").
+2. Ask for any position the user did not give (never fill them with the component silently), one reference per
+   position, in order. `explode_assembly` shows the standard composition only: it is not the answer for this build.
+3. Confirm the composition, then `plan_build` with `choices` (`[{"ref": "SHELF-M", "parts": ["SHELF-L", "SHELF-M",
+   "SHELF-M", "SHELF-M", "SHELF-S"]}]`): as many `parts` as the line's quantity. `record_build` takes the same for a
+   build already made. The choice is stored on the build; `get_build` shows it (`choices`) and its `pick_list` per part.
+4. `get_shortages` counts the parts the builds chose; `create_draft_pos` drafts what is missing. `complete_build`
+   consumes the chosen parts. A chosen alternative that is a sub-assembly has its own `path` in `sub_assemblies`.
+
 ### Complete a build
 1. `get_build` for the number: the pick list (`pick_list` with `short`), `serials_to_scan` per serial-tracked
    component, `sub_assemblies` (each with a `path`, how many are `from_stock` or `to_build`), and `problems`.
@@ -215,7 +235,8 @@ the one it came from, so an older revision may still hold an older file: say whi
 2. `get_assembly` on the active assembly, so you edit from the real lines.
 3. Propose the complete new line list. Confirm. Then `set_assembly_lines` with the **complete** list (it replaces all
    lines; send back each line's `fixed` and `choose` as `get_assembly` shows them, or the line goes back to following
-   the build). On an active assembly this does not touch it: it creates the next draft revision and puts the lines there
+   the build; a line sent without `alternatives` keeps those of the line it replaces, `"alternatives": []` clears
+   them). On an active assembly this does not touch it: it creates the next draft revision and puts the lines there
    (the result says `new_revision: true`; the revision keeps the variant's own `sale_price`). Need a new component
    first? `create_part` (and `upsert_supplier_offer`). A new variant (`create_assembly` with another `code`) starts
    without its own selling price: ask whether it needs one (`set_sale_price` with `code`).

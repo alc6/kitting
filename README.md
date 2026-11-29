@@ -27,6 +27,8 @@ maintain, and a small workshop fits in the free plans.
   pick list, receipts, inventory counts and search.
 - Part options, such as a colour: one part in recipes, its stock counted per value, and the values of a build followed
   by its components and sub-assemblies.
+- Alternatives on a recipe line, and the parts a build chooses: one recipe for a product sold in many compositions (a
+  bookcase whose five shelves are each one of three types), the pick list, shortages and cost following the choice.
 - Builds with a pick list and serial traceability: what went into serial #0042, and which build used a given
   component.
 - Customer deliveries: what left for which customer and when, by serial for tracked products, from a finished build's

@@ -46,6 +46,7 @@ export const TABLE_ACTIONS: Record<string, Action> = {
 	part_options: "parts.edit",
 	part_option_values: "parts.edit",
 	build_option_choices: "builds.plan",
+	build_component_choices: "builds.plan",
 	files: "files.edit",
 	storage_units: "storage.plan",
 	room_areas: "storage.plan",

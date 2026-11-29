@@ -125,6 +125,9 @@ const RESULT_FIELDS = [
 	"without_location_count",
 	// Customer deliveries (D216).
 	"cancelled_at",
+	// Components chosen per build (D222, D224).
+	"unit_cost_min",
+	"unit_cost_max",
 ];
 
 function inputFields(): Set<string> {

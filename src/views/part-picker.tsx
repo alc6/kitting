@@ -37,6 +37,12 @@ type FieldBase = {
 	required?: boolean;
 };
 
+/**
+ * A picker repeated on a page (the alternatives of each recipe line, D219) shares the dialog of the one named `dialog`:
+ * its input has its own `id`, which the Browse button hands to the dialog as the field to fill.
+ */
+type Repeated = { id: string; dialog: string };
+
 /** A part reference typed in a text input (datalist baseline) with the Browse button next to it. */
 export function PartPicker(
 	props: FieldBase & {
@@ -44,10 +50,30 @@ export function PartPicker(
 		options: { ref: string; name: string }[];
 		placeholder?: string;
 		autofocus?: boolean;
+		/** Without a label or datalist of its own: the input names itself (`aria-label`) and uses `listId`'s list. */
+		repeated?: Repeated;
 	},
 ) {
 	const { t } = useApp();
 	const error = props.errors[props.name];
+	if (props.repeated) {
+		return (
+			<div class="flex items-center gap-2">
+				<input
+					id={props.repeated.id}
+					data-slot="input"
+					name={props.name}
+					type="text"
+					value={props.values[props.name] ?? ""}
+					required={props.required}
+					list={props.listId}
+					placeholder={props.placeholder}
+					aria-label={props.label}
+				/>
+				<BrowseButton name={props.repeated.dialog} label={t.picker.browse} target={props.repeated.id} />
+			</div>
+		);
+	}
 	return (
 		<FieldWrap {...props}>
 			<div class="flex items-center gap-2">
@@ -104,9 +130,16 @@ export function PartSelectPicker(props: FieldBase & { options: { id: number; ref
 }
 
 /** Hidden until app.js finds the dialog works; then it opens it. */
-function BrowseButton(props: { name: string; label: string }) {
+function BrowseButton(props: { name: string; label: string; target?: string }) {
 	return (
-		<Button type="button" variant="outline" icon={icons.search} hidden data-picker-open={dialogId(props.name)}>
+		<Button
+			type="button"
+			variant="outline"
+			icon={icons.search}
+			hidden
+			data-picker-open={dialogId(props.name)}
+			data-picker-target={props.target}
+		>
 			{props.label}
 		</Button>
 	);
