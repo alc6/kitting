@@ -275,6 +275,12 @@ export const fr: Dict = {
 			planned: "Articles sans fabrication terminée",
 			built: "Articles ayant au moins une fabrication terminée",
 		},
+		detailLabel: "Détail",
+		details: { compositions: "Avec compositions", variants: "Variantes seules" },
+		detailTitles: {
+			compositions: "Une ligne sous chaque variante pour chaque composition de ses fabrications",
+			variants: "Une ligne par variante",
+		},
 		product: "Produit",
 		variant: "Variante",
 		price: "Prix de vente",
@@ -797,6 +803,10 @@ export const fr: Dict = {
 		actualIncomplete: "Certaines pièces consommées n’avaient pas de coût connu : sous-évalué.",
 		margin: "Marge unitaire",
 		marginHint: "Taux de marque {rate} sur un prix de vente de {price}.",
+		plannedUnitCost: "Coût unitaire prévu",
+		plannedUnitCostHint: "Par unité, avec les composants choisis, au coût standard.",
+		plannedIncomplete: "Certains composants n’ont pas de coût connu : sous-évalué.",
+		plannedMargin: "Marge prévue",
 	},
 	purchasing: {
 		title: "Achats",

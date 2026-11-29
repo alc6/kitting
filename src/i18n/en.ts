@@ -268,6 +268,12 @@ export const en = {
 			planned: "Items with no completed build yet",
 			built: "Items with at least one completed build",
 		},
+		detailLabel: "Detail",
+		details: { compositions: "With compositions", variants: "Variants only" },
+		detailTitles: {
+			compositions: "A row under each variant for every composition its builds use",
+			variants: "One row per variant",
+		},
 		product: "Product",
 		variant: "Variant",
 		price: "Selling price",
@@ -779,6 +785,10 @@ export const en = {
 		actualIncomplete: "Some consumed parts had no known cost: understated.",
 		margin: "Margin per unit",
 		marginHint: "Rate {rate} on a selling price of {price}.",
+		plannedUnitCost: "Planned unit cost",
+		plannedUnitCostHint: "Per unit, with the components chosen, at standard cost.",
+		plannedIncomplete: "Some components have no known cost: understated.",
+		plannedMargin: "Planned margin",
 	},
 	purchasing: {
 		title: "Purchasing",

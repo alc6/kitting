@@ -1896,3 +1896,7 @@ component's place, and let each build say which part goes in each position.
   - **CSV.** `margins.csv` gets a `composition` column: empty on a variant's row, and one more row per composition
     after it, with that composition's figures (its planned cost in the three planned cost columns). The stat cards
     and the margin history are unchanged: they count variants. MCP is unchanged.
+  - **Details.** A composition is read against the positions the variant's active recipe lists (`slotLines`): a build
+    with no stored choice, a shorter list, or a part its line does not accept takes the component there, so such builds
+    join the standard composition. A composition's three planned cost columns in the CSV are one figure (it is a cost,
+    not a range), and the legend's incomplete-cost note also counts the sub-rows shown.

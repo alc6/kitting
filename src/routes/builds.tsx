@@ -1618,6 +1618,7 @@ async function renderBuild(
 	);
 	let stats: Child;
 	let body: Child;
+	let costCards = build.status === "done";
 	const options = await loadOptions(db);
 	if (open) {
 		const [graph, onHand, picks, components] = await Promise.all([
@@ -1633,6 +1634,16 @@ async function renderBuild(
 			await Promise.all(tracked.map(async (r) => [r.part.id, await serialsInStock(db, r.part.id)] as const)),
 		);
 		const short = shortLines(pick).length;
+		// What the composition chosen is expected to cost and earn, on the revision this build uses (D227).
+		const plannedCost = c.var.seeCosts ? calc.assemblyWith(build.assemblyId, components) : null;
+		costCards = plannedCost !== null;
+		const plannedUnitCents = plannedCost ? centsOf(plannedCost.millicents) : null;
+		const plannedPrice = salePriceOf(part, data.assembly);
+		const plannedMargin = marginOf(plannedPrice, plannedUnitCents);
+		const plannedLow =
+			!plannedMargin ||
+			plannedCost?.incomplete ||
+			(plannedMargin.rateBp !== null && plannedMargin.rateBp < LOW_MARGIN_BP);
 		stats = (
 			<>
 				{qtyStat}
@@ -1645,6 +1656,35 @@ async function renderBuild(
 					hint={short > 0 ? fmt(t.builds.shortLines, { n: short }) : t.builds.allAvailable}
 					tone={short > 0 ? "warning" : "default"}
 				/>
+				{plannedCost ? (
+					<StatCard
+						label={t.builds.plannedUnitCost}
+						value={<Money cents={plannedUnitCents} />}
+						hint={plannedCost.incomplete ? t.builds.plannedIncomplete : t.builds.plannedUnitCostHint}
+						icon={icons.scale}
+						tone={plannedCost.incomplete ? "warning" : "default"}
+					/>
+				) : null}
+				{plannedCost && plannedPrice !== null ? (
+					<StatCard
+						label={t.builds.plannedMargin}
+						value={
+							plannedMargin ? (
+								<span class={marginTone(plannedMargin)}>
+									<Money cents={plannedMargin.marginCents} />
+								</span>
+							) : (
+								t.common.none
+							)
+						}
+						hint={fmt(t.builds.marginHint, {
+							rate: plannedMargin?.rateBp == null ? t.common.none : formatPercent(plannedMargin.rateBp, c.var.locale),
+							price: formatMoney(plannedPrice, c.var.locale, c.env.CURRENCY || "EUR"),
+						})}
+						icon={icons.tag}
+						tone={plannedMargin && plannedMargin.marginCents < 0 ? "destructive" : plannedLow ? "warning" : "default"}
+					/>
+				) : null}
 			</>
 		);
 		body = (
@@ -1838,10 +1878,8 @@ async function renderBuild(
 				</Alert>
 			))}
 			{c.req.query("err") ? <Alert variant="destructive">{errorText(t, c.req.query("err") ?? "")}</Alert> : null}
-			{/* A done build has up to six cards (costs and margin): three per row instead of four. */}
-			<div class={cn("mb-6 grid grid-cols-2 gap-3 md:grid-cols-4", build.status === "done" && "md:grid-cols-3")}>
-				{stats}
-			</div>
+			{/* A build with costs has up to six cards (done: recorded and actual costs; open: planned cost and margin): three per row. */}
+			<div class={cn("mb-6 grid grid-cols-2 gap-3 md:grid-cols-4", costCards && "md:grid-cols-3")}>{stats}</div>
 			<div class="flex flex-col gap-6">
 				<BuildFilesCard
 					revision={`${data.assembly.code} ${data.assembly.revision}`}

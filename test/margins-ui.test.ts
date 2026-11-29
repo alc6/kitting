@@ -103,10 +103,10 @@ describe("margins page", () => {
 		expect(res.headers.get("Content-Type")).toContain("text/csv");
 		const csv = await res.text();
 		expect(csv.split("\n")[0]?.trim()).toBe(
-			"part_ref,part_name,variant,revision,own_price,sale_price,planned_cost,planned_cost_min,planned_cost_max,planned_incomplete,planned_margin,planned_rate_pct,planned_markup_pct,done_builds,actual_cost,actual_incomplete,actual_margin,actual_rate_pct",
+			"part_ref,part_name,variant,revision,composition,own_price,sale_price,planned_cost,planned_cost_min,planned_cost_max,planned_incomplete,planned_margin,planned_rate_pct,planned_markup_pct,done_builds,actual_cost,actual_incomplete,actual_margin,actual_rate_pct",
 		);
-		expect(csv).toContain("LAMP-DESK,Modular desk lamp,std,Rev2,,89.00,37.83,37.83,37.83,yes,51.17,57.5,135.3,0,,,,");
-		expect(csv).toContain("LAMP-DESK,Modular desk lamp,warm,Rev1,yes,94.00,");
+		expect(csv).toContain("LAMP-DESK,Modular desk lamp,std,Rev2,,,89.00,37.83,37.83,37.83,yes,51.17,57.5,135.3,0,,,,");
+		expect(csv).toContain("LAMP-DESK,Modular desk lamp,warm,Rev1,,yes,94.00,");
 		expect(await (await request("/margins?show=built&format=csv")).text()).not.toContain("LAMP-DESK");
 	});
 
