@@ -296,6 +296,7 @@ sold in many compositions (D219–D225).
 - [x] Assembly editor: alternatives of a line (add, remove), shown on the lines, the tree and the part's recipe
 - [x] Build forms (new, record, edit) ask a part per position; the build page and list show the composition
 - [x] Cost range on the assembly page and Margins (D222)
+- [x] Margins by composition: a sub-row per composition in use, and the planned cost of an open build (D227)
 - [x] MCP (`get_assembly`, `set_assembly_lines`, `plan_build`, `record_build`, `get_build`), the skill, and the
       `alternatives` column of `assemblies.csv` (D224)
 

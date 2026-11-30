@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { assemblies } from "../db/schema";
 import { type MarginTarget, marginHistory, type PlannedPoint } from "../domain/margin-history";
-import { type Margin, type MarginRow, marginReport } from "../domain/margins";
+import { type CompositionMargin, type Margin, type MarginRow, marginReport } from "../domain/margins";
 import { historyStart } from "../domain/prices";
 import { fmt } from "../i18n";
 import { cn } from "../lib/cn";
@@ -74,10 +74,19 @@ type CostView = (typeof COST_VIEWS)[number];
 
 const costViewParam = (v: string | undefined): CostView => (v === "actual" ? "actual" : "planned");
 
-function filterHref(filter: Filter, view: CostView, format?: "csv"): string {
+/** Whether a variant's compositions are listed under it (D227). The CSV always has them. */
+const DETAILS = ["compositions", "variants"] as const;
+type Detail = (typeof DETAILS)[number];
+
+const detailParam = (v: string | undefined): Detail => (v === "variants" ? "variants" : "compositions");
+
+type View = { filter: Filter; cost: CostView; detail: Detail };
+
+function filterHref(view: View, format?: "csv"): string {
 	const params = new URLSearchParams();
-	if (filter !== "all") params.set("show", filter);
-	if (view !== "planned") params.set("cost", view);
+	if (view.filter !== "all") params.set("show", view.filter);
+	if (view.cost !== "planned") params.set("cost", view.cost);
+	if (view.detail !== "compositions") params.set("detail", view.detail);
 	if (format) params.set("format", format);
 	const qs = params.toString();
 	return qs ? `/margins?${qs}` : "/margins";
@@ -100,7 +109,94 @@ function Percent(props: { bp: number | null | undefined }) {
 	return <span class="num">{formatPercent(props.bp, locale)}</span>;
 }
 
-function MarginsTable(props: { rows: MarginRow[]; view: CostView }) {
+/** What a row says about one cost: the figure cells of the current view, shared by a variant and its compositions. */
+type Figures = Pick<
+	CompositionMargin,
+	"planned" | "plannedIncomplete" | "doneBuilds" | "actualCostCents" | "actualIncomplete" | "actual"
+> & { plannedCostCents: number | null };
+
+function FigureCells(props: { figures: Figures; view: CostView; range?: MarginRow["plannedRange"] }) {
+	const { t } = useApp();
+	const none = <span class="text-muted-foreground">{t.common.none}</span>;
+	const { figures: r, range } = props;
+	if (props.view === "planned") {
+		return (
+			<>
+				<TableCell class="border-l text-right whitespace-nowrap">
+					<Money cents={r.plannedCostCents} />
+					{r.plannedIncomplete ? <IncompleteMark /> : null}
+					{range ? (
+						<span class="block text-xs font-normal text-muted-foreground">
+							<Money cents={range.minCents} /> – <Money cents={range.maxCents} />
+						</span>
+					) : null}
+				</TableCell>
+				<TableCell class={cn("text-right font-medium", marginTone(r.planned))}>
+					{r.planned ? <Money cents={r.planned.marginCents} /> : none}
+				</TableCell>
+				<TableCell class={cn("text-right", marginTone(r.planned))}>
+					<Percent bp={r.planned?.rateBp} />
+					{range?.atMax?.rateBp != null && range.atMin?.rateBp != null ? (
+						<span class="block text-xs font-normal text-muted-foreground">
+							<Percent bp={range.atMax.rateBp} /> – <Percent bp={range.atMin.rateBp} />
+						</span>
+					) : null}
+				</TableCell>
+				<TableCell class={cn("text-right", marginTone(r.planned))}>
+					<Percent bp={r.planned?.markupBp} />
+				</TableCell>
+			</>
+		);
+	}
+	return (
+		<>
+			<TableCell class={cn("border-l text-right tabular-nums", r.doneBuilds === 0 && "text-muted-foreground")}>
+				{r.doneBuilds}
+			</TableCell>
+			<TableCell class="text-right whitespace-nowrap">
+				{r.doneBuilds > 0 ? (
+					<>
+						<Money cents={r.actualCostCents} />
+						{r.actualIncomplete ? <IncompleteMark /> : null}
+					</>
+				) : (
+					none
+				)}
+			</TableCell>
+			<TableCell class={cn("text-right font-medium", marginTone(r.actual))}>
+				{r.actual ? <Money cents={r.actual.marginCents} /> : none}
+			</TableCell>
+			<TableCell class={cn("text-right", marginTone(r.actual))}>
+				<Percent bp={r.actual?.rateBp} />
+			</TableCell>
+		</>
+	);
+}
+
+/** A composition in use under its variant (D227): the parts of its positions, its builds, and its own figures. */
+function CompositionRow(props: { composition: CompositionMargin; view: CostView }) {
+	const c = props.composition;
+	return (
+		<TableRow class="bg-muted/30 text-xs">
+			<TableCell />
+			<TableCell class="py-2">
+				<div class="flex flex-col gap-0.5">
+					<span class="font-medium">{c.text}</span>
+					<span class="flex flex-wrap gap-x-2 text-muted-foreground">
+						{c.builds.map((b) => (
+							<a href={`/builds/${b.id}`}>{b.number}</a>
+						))}
+					</span>
+				</div>
+			</TableCell>
+			<TableCell />
+			<FigureCells figures={c} view={props.view} />
+			<TableCell />
+		</TableRow>
+	);
+}
+
+function MarginsTable(props: { rows: MarginRow[]; view: CostView; detail: Detail }) {
 	const { t } = useApp();
 	const none = <span class="text-muted-foreground">{t.common.none}</span>;
 	const planned = props.view === "planned";
@@ -123,97 +219,52 @@ function MarginsTable(props: { rows: MarginRow[]; view: CostView }) {
 			</TableHeader>
 			<TableBody>
 				{props.rows.map((r) => (
-					<TableRow>
-						<TableCell class="min-w-36">
-							<div class="flex flex-col gap-0.5">
-								<a href={`/parts/${r.part.id}`} class="font-medium">
-									{r.part.ref}
-								</a>
-								<span class="text-xs text-muted-foreground">{r.part.name}</span>
-							</div>
-						</TableCell>
-						<TableCell>
-							{r.assembly ? (
-								<span class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
-									<a href={`/assemblies/${r.assembly.id}`}>{r.assembly.code}</a>
-									<span class="text-xs text-muted-foreground">{r.assembly.revision}</span>
-									{r.assembly.ownPrice ? (
-										<Badge variant="info" title={t.margins.ownPriceTitle}>
-											{t.margins.ownPrice}
-										</Badge>
-									) : null}
-								</span>
-							) : (
-								none
-							)}
-						</TableCell>
-						<TableCell class="text-right font-medium">
-							<Money cents={r.priceCents} />
-						</TableCell>
-						{planned ? (
-							<>
-								<TableCell class="border-l text-right whitespace-nowrap">
-									<Money cents={r.plannedCostCents} />
-									{r.plannedIncomplete ? <IncompleteMark /> : null}
-									{r.plannedRange ? (
-										<span class="block text-xs font-normal text-muted-foreground">
-											<Money cents={r.plannedRange.minCents} /> – <Money cents={r.plannedRange.maxCents} />
-										</span>
-									) : null}
-								</TableCell>
-								<TableCell class={cn("text-right font-medium", marginTone(r.planned))}>
-									{r.planned ? <Money cents={r.planned.marginCents} /> : none}
-								</TableCell>
-								<TableCell class={cn("text-right", marginTone(r.planned))}>
-									<Percent bp={r.planned?.rateBp} />
-									{r.plannedRange?.atMax?.rateBp != null && r.plannedRange.atMin?.rateBp != null ? (
-										<span class="block text-xs font-normal text-muted-foreground">
-											<Percent bp={r.plannedRange.atMax.rateBp} /> – <Percent bp={r.plannedRange.atMin.rateBp} />
-										</span>
-									) : null}
-								</TableCell>
-								<TableCell class={cn("text-right", marginTone(r.planned))}>
-									<Percent bp={r.planned?.markupBp} />
-								</TableCell>
-							</>
-						) : (
-							<>
-								<TableCell
-									class={cn("border-l text-right tabular-nums", r.doneBuilds === 0 && "text-muted-foreground")}
-								>
-									{r.doneBuilds}
-								</TableCell>
-								<TableCell class="text-right whitespace-nowrap">
-									{r.doneBuilds > 0 ? (
-										<>
-											<Money cents={r.actualCostCents} />
-											{r.actualIncomplete ? <IncompleteMark /> : null}
-										</>
-									) : (
-										none
-									)}
-								</TableCell>
-								<TableCell class={cn("text-right font-medium", marginTone(r.actual))}>
-									{r.actual ? <Money cents={r.actual.marginCents} /> : none}
-								</TableCell>
-								<TableCell class={cn("text-right", marginTone(r.actual))}>
-									<Percent bp={r.actual?.rateBp} />
-								</TableCell>
-							</>
-						)}
-						<TableCell class="py-1">
-							<Button
-								href={historyHref(r)}
-								variant="ghost"
-								size="icon-sm"
-								icon={icons.chartLine}
-								aria-label={fmt(t.margins.historyLink, {
-									item: r.assembly ? `${r.part.ref} · ${r.assembly.code}` : r.part.ref,
-								})}
-								title={t.margins.historyTitle}
-							/>
-						</TableCell>
-					</TableRow>
+					<>
+						<TableRow>
+							<TableCell class="min-w-36">
+								<div class="flex flex-col gap-0.5">
+									<a href={`/parts/${r.part.id}`} class="font-medium">
+										{r.part.ref}
+									</a>
+									<span class="text-xs text-muted-foreground">{r.part.name}</span>
+								</div>
+							</TableCell>
+							<TableCell>
+								{r.assembly ? (
+									<span class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
+										<a href={`/assemblies/${r.assembly.id}`}>{r.assembly.code}</a>
+										<span class="text-xs text-muted-foreground">{r.assembly.revision}</span>
+										{r.assembly.ownPrice ? (
+											<Badge variant="info" title={t.margins.ownPriceTitle}>
+												{t.margins.ownPrice}
+											</Badge>
+										) : null}
+									</span>
+								) : (
+									none
+								)}
+							</TableCell>
+							<TableCell class="text-right font-medium">
+								<Money cents={r.priceCents} />
+							</TableCell>
+							<FigureCells figures={r} view={props.view} range={r.plannedRange} />
+							<TableCell class="py-1">
+								<Button
+									href={historyHref(r)}
+									variant="ghost"
+									size="icon-sm"
+									icon={icons.chartLine}
+									aria-label={fmt(t.margins.historyLink, {
+										item: r.assembly ? `${r.part.ref} · ${r.assembly.code}` : r.part.ref,
+									})}
+									title={t.margins.historyTitle}
+								/>
+							</TableCell>
+						</TableRow>
+						{props.detail === "compositions"
+							? r.compositions.map((composition) => <CompositionRow composition={composition} view={props.view} />)
+							: null}
+					</>
 				))}
 			</TableBody>
 		</Table>
@@ -224,7 +275,9 @@ marginRoutes.get("/", async (c) => {
 	const t = c.var.t;
 	const locale = c.var.locale;
 	const filter = filterParam(c.req.query("show"));
-	const view = costViewParam(c.req.query("cost"));
+	const cost = costViewParam(c.req.query("cost"));
+	const detail = detailParam(c.req.query("detail"));
+	const view: View = { filter, cost, detail };
 	const rows = await marginReport(c.var.db);
 	const shown = rows.filter((r) => matches(filter, r));
 
@@ -241,6 +294,7 @@ marginRoutes.get("/", async (c) => {
 				"part_name",
 				"variant",
 				"revision",
+				"composition",
 				"own_price",
 				"sale_price",
 				"planned_cost",
@@ -256,26 +310,51 @@ marginRoutes.get("/", async (c) => {
 				"actual_margin",
 				"actual_rate_pct",
 			],
-			...shown.map((r) => [
-				r.part.ref,
-				r.part.name,
-				r.assembly?.code ?? "",
-				r.assembly?.revision ?? "",
-				r.assembly?.ownPrice ? "yes" : "",
-				cents(r.priceCents),
-				cents(r.plannedCostCents),
-				// Both ends are the planned cost when the composition cannot change it (D222).
-				cents(r.plannedRange?.minCents ?? r.plannedCostCents),
-				cents(r.plannedRange?.maxCents ?? r.plannedCostCents),
-				r.plannedIncomplete ? "yes" : "",
-				cents(r.planned?.marginCents),
-				pct(r.planned?.rateBp),
-				pct(r.planned?.markupBp),
-				r.doneBuilds,
-				cents(r.actualCostCents),
-				r.doneBuilds > 0 && r.actualIncomplete ? "yes" : "",
-				cents(r.actual?.marginCents),
-				pct(r.actual?.rateBp),
+			...shown.flatMap((r) => [
+				[
+					r.part.ref,
+					r.part.name,
+					r.assembly?.code ?? "",
+					r.assembly?.revision ?? "",
+					"",
+					r.assembly?.ownPrice ? "yes" : "",
+					cents(r.priceCents),
+					cents(r.plannedCostCents),
+					// Both ends are the planned cost when the composition cannot change it (D222).
+					cents(r.plannedRange?.minCents ?? r.plannedCostCents),
+					cents(r.plannedRange?.maxCents ?? r.plannedCostCents),
+					r.plannedIncomplete ? "yes" : "",
+					cents(r.planned?.marginCents),
+					pct(r.planned?.rateBp),
+					pct(r.planned?.markupBp),
+					r.doneBuilds,
+					cents(r.actualCostCents),
+					r.doneBuilds > 0 && r.actualIncomplete ? "yes" : "",
+					cents(r.actual?.marginCents),
+					pct(r.actual?.rateBp),
+				],
+				// One more row per composition in use, after its variant's (D227): its own planned and actual figures.
+				...r.compositions.map((m) => [
+					r.part.ref,
+					r.part.name,
+					r.assembly?.code ?? "",
+					r.assembly?.revision ?? "",
+					m.text,
+					r.assembly?.ownPrice ? "yes" : "",
+					cents(r.priceCents),
+					cents(m.plannedCostCents),
+					cents(m.plannedCostCents),
+					cents(m.plannedCostCents),
+					m.plannedIncomplete ? "yes" : "",
+					cents(m.planned?.marginCents),
+					pct(m.planned?.rateBp),
+					pct(m.planned?.markupBp),
+					m.doneBuilds,
+					cents(m.actualCostCents),
+					m.doneBuilds > 0 && m.actualIncomplete ? "yes" : "",
+					cents(m.actual?.marginCents),
+					pct(m.actual?.rateBp),
+				]),
 			]),
 		]);
 	}
@@ -338,7 +417,7 @@ marginRoutes.get("/", async (c) => {
 				<ToggleLinks
 					label={t.common.show}
 					items={FILTERS.map((f) => ({
-						href: filterHref(f, view),
+						href: filterHref({ ...view, filter: f }),
 						label: t.margins.filters[f],
 						active: f === filter,
 						title: f === "all" ? undefined : t.margins.filterTitles[f],
@@ -347,25 +426,44 @@ marginRoutes.get("/", async (c) => {
 				<ToggleLinks
 					label={t.margins.costViewLabel}
 					items={COST_VIEWS.map((v) => ({
-						href: filterHref(filter, v),
+						href: filterHref({ ...view, cost: v }),
 						label: t.margins.costViews[v],
-						active: v === view,
+						active: v === cost,
 						title: t.margins.costViewTitles[v],
 					}))}
 				/>
+				{rows.some((r) => r.compositions.length > 0) ? (
+					<ToggleLinks
+						label={t.margins.detailLabel}
+						items={DETAILS.map((d) => ({
+							href: filterHref({ ...view, detail: d }),
+							label: t.margins.details[d],
+							active: d === detail,
+							title: t.margins.detailTitles[d],
+						}))}
+					/>
+				) : null}
 			</div>
 			<TableCard
 				title={fmt(t.common.results, { n: shown.length })}
 				action={
-					<Button href={filterHref(filter, view, "csv")} variant="outline" size="sm" icon={icons.download}>
+					<Button href={filterHref(view, "csv")} variant="outline" size="sm" icon={icons.download}>
 						{t.margins.downloadCsv}
 					</Button>
 				}
 			>
-				{shown.length === 0 ? <CardEmpty icon={icons.filter} large /> : <MarginsTable rows={shown} view={view} />}
+				{shown.length === 0 ? (
+					<CardEmpty icon={icons.filter} large />
+				) : (
+					<MarginsTable rows={shown} view={cost} detail={detail} />
+				)}
 				<div class="flex flex-col gap-1 border-t px-4 py-3 text-xs text-muted-foreground">
 					<p>{t.margins.legend}</p>
-					{shown.some((r) => (view === "planned" ? r.plannedIncomplete : r.doneBuilds > 0 && r.actualIncomplete)) ? (
+					{shown.some((r) =>
+						[r, ...(detail === "compositions" ? r.compositions : [])].some((f) =>
+							cost === "planned" ? f.plannedIncomplete : f.doneBuilds > 0 && f.actualIncomplete,
+						),
+					) ? (
 						<p>{t.margins.legendIncomplete}</p>
 					) : null}
 				</div>

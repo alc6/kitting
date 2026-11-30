@@ -584,21 +584,62 @@ export class CostCalculator {
 		return { ...batch, millicents: mulDivRound(batch.millicents, MILLI, assembly.batchMilli) };
 	}
 
+	/**
+	 * Cost of one unit of an assembly's parent when a build chose its components (D227): `assembly()` with the part a
+	 * position holds instead of the line's component, as the explosion places them (D221): `components` is the parts per
+	 * component part, one per position in order, and a missing position, or a part the line does not accept, takes the
+	 * component. The chosen part costs what it does at the same choice, so a kit or a sub-assembly with alternatives of its
+	 * own follows it. Without a choice the result is `assembly()`'s.
+	 */
+	assemblyWith(assemblyId: number, components: Map<number, number[]>): Cost {
+		const assembly = this.graph.assemblies.get(assemblyId);
+		if (!assembly) return { millicents: 0, incomplete: true, missing: [] };
+		if (components.size === 0) return this.assembly(assemblyId);
+		const memo = new Map<number, Cost>();
+		const inProgress = new Set<number>();
+		const costOf = (partId: number): Cost => {
+			const cached = memo.get(partId);
+			if (cached) return cached;
+			const part = this.graph.parts.get(partId);
+			// Unknown part, or a cycle (prevented on save, guarded here anyway).
+			if (!part || inProgress.has(partId)) return { millicents: 0, incomplete: true, missing: [partId] };
+			const sub = part.kind === "make" || part.kind === "kit" ? defaultAssembly(this.graph, part.id) : undefined;
+			let cost: Cost;
+			if (sub) {
+				inProgress.add(partId);
+				const batch = this.batchOf(sub, costOf, components);
+				inProgress.delete(partId);
+				cost = { ...batch, millicents: mulDivRound(batch.millicents, MILLI, sub.batchMilli) };
+			} else cost = this.part(partId);
+			memo.set(partId, cost);
+			return cost;
+		};
+		const batch = this.batchOf(assembly, costOf, components);
+		return { ...batch, millicents: mulDivRound(batch.millicents, MILLI, assembly.batchMilli) };
+	}
+
 	/** Cost of one batch of an assembly (its lines as written), in millicents. */
 	batch(assemblyId: number): Cost {
 		const assembly = this.graph.assemblies.get(assemblyId);
 		if (!assembly) return { millicents: 0, incomplete: true, missing: [] };
+		return this.batchOf(assembly, (id) => this.part(id));
+	}
+
+	/** A batch of an assembly, each part costed by `costOf`; the positions of a line with alternatives follow `components`. */
+	private batchOf(assembly: GraphAssembly, costOf: (partId: number) => Cost, components?: Map<number, number[]>): Cost {
 		let millicents = 0;
 		let incomplete = false;
 		const missing = new Set<number>();
 		const missingMachines = new Set<number>();
 		for (const line of assembly.lines) {
-			const c = this.part(line.componentPartId);
-			millicents += roundDiv(line.qtyMilli * c.millicents, MILLI);
-			if (c.incomplete) {
-				incomplete = true;
-				for (const m of c.missing) missing.add(m);
-				for (const m of c.missingMachines ?? []) missingMachines.add(m);
+			for (const { partId, qtyMilli } of this.positions(line, components)) {
+				const c = costOf(partId);
+				millicents += roundDiv(qtyMilli * c.millicents, MILLI);
+				if (c.incomplete) {
+					incomplete = true;
+					for (const m of c.missing) missing.add(m);
+					for (const m of c.missingMachines ?? []) missingMachines.add(m);
+				}
 			}
 		}
 		const machine = this.machineBatch(assembly);
@@ -612,6 +653,21 @@ export class CostCalculator {
 		const cost: Cost = { millicents, incomplete, missing: [...missing] };
 		if (missingMachines.size) cost.missingMachines = [...missingMachines];
 		return cost;
+	}
+
+	/** The parts a line takes and the quantity of each: the component, or one entry per distinct part of its positions (D221). */
+	private positions(line: GraphLine, components?: Map<number, number[]>): { partId: number; qtyMilli: number }[] {
+		const n = components ? slotCount(line) : 0;
+		if (n === 0) return [{ partId: line.componentPartId, qtyMilli: line.qtyMilli }];
+		const candidates = candidateIds(line);
+		const chosen = components?.get(line.componentPartId) ?? [];
+		const byPart = new Map<number, number>();
+		for (let i = 0; i < n; i++) {
+			const wanted = chosen[i];
+			const id = wanted !== undefined && candidates.includes(wanted) ? wanted : line.componentPartId;
+			byPart.set(id, (byPart.get(id) ?? 0) + MILLI);
+		}
+		return [...byPart].map(([partId, qtyMilli]) => ({ partId, qtyMilli }));
 	}
 
 	/** Cost of the machine time of one batch of an assembly, or null when it has none. */

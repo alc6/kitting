@@ -1873,3 +1873,30 @@ component's place, and let each build say which part goes in each position.
   picker dialog. A refused alternative redirects to the editor with the error and what its message names
   (`?err=…&ref=…`). `assemblies.csv` does not refuse an archived alternative (nor an archived component), so an export
   imports again. The build forms read the chosen parts and the option values with the same `readBuildValues()`.
+- **D227. Margins by composition.** One recipe for every composition left Margins with one row and a range (D222):
+  the planned margin of a given composition was nowhere, and its actual cost only on the page of a finished build.
+  Margins now lists, under the row of a variant whose recipe has alternatives, one sub-row per composition its builds
+  use: every planned, in-progress or done build of that part and variant code (any revision, as the actual cost of
+  the row already does), cancelled ones left out, grouped by the exact parts in position order; a build with no
+  stored choice is the standard composition. A sub-row shows the composition ("L · 3 × M · S"), its builds, and its
+  own planned cost, margin, rate and markup (Planned cost view) or its completed builds and their average actual cost
+  (Actual cost view). Only compositions in use are listed, never every possible one: five positions of three parts
+  are 243 compositions, most of them never built.
+  - **Cost of a composition.** `CostCalculator.assemblyWith(assemblyId, components)` is `assembly()` with the parts
+    a build chose: a position holds the part chosen for it when the line accepts it, else the line's component, as
+    the explosion does (D221), through kits and sub-assemblies with the same map keyed by component part (D220). It
+    is computed on the variant's active revision at today's standard costs, like the row above it, so a build made
+    from an older revision is compared at the current recipe.
+  - **Shown by default, hidden by a link.** A third toggle of the filter bar ("With compositions" / "Variants
+    only", `?detail=`) hides the sub-rows: a fold per row would need script or a nested table, and the page keeps
+    working as plain links. The filters apply to the variant rows; sub-rows follow their variant.
+  - **The page of an open build** shows the planned unit cost and margin of its composition, from the revision the
+    build uses, where a finished build shows its actual ones. Without it the cost of a planned build was a sum made
+    by hand.
+  - **CSV.** `margins.csv` gets a `composition` column: empty on a variant's row, and one more row per composition
+    after it, with that composition's figures (its planned cost in the three planned cost columns). The stat cards
+    and the margin history are unchanged: they count variants. MCP is unchanged.
+  - **Details.** A composition is read against the positions the variant's active recipe lists (`slotLines`): a build
+    with no stored choice, a shorter list, or a part its line does not accept takes the component there, so such builds
+    join the standard composition. A composition's three planned cost columns in the CSV are one figure (it is a cost,
+    not a range), and the legend's incomplete-cost note also counts the sub-rows shown.

@@ -118,7 +118,7 @@ async function seed() {
 		),
 		stmt("UPDATE parts SET sale_price_cents = ? WHERE id = ?", WIDGET_PRICE, widget),
 	);
-	const plan = async (qty: string) => {
+	const plan = async (qty: string, extra: Record<string, string> = {}) => {
 		const res = await postForm("/builds", {
 			part_id: String(widget),
 			assembly_id: String(await assemblyId("WIDGET")),
@@ -126,12 +126,16 @@ async function seed() {
 			serial: "",
 			planned_for: "",
 			notes: "",
+			...extra,
 		});
 		return Number(/\/builds\/(\d+)/.exec(res.headers.get("Location") ?? "")?.[1]);
 	};
 	const done = await plan("1");
 	expect((await postForm(`/builds/${done}/complete`, {})).status).toBe(303);
 	const open = await plan("100");
+	// A planned build that chose the alternative: its page shows the planned cost and margin of that composition (D227),
+	// and Margins a sub-row under the variant.
+	const chosen = await plan("1", { [`slot:${box}:1`]: String(alt) });
 	const priced = (await one<{ id: number }>("SELECT min(id) AS id FROM change_sets WHERE summary = 'Set prices'")).id;
 	// A machine rate, through the form (logged in the history and the rate history), and a printed clip built with it.
 	const type = (await one<{ id: number }>("SELECT id FROM machine_types WHERE name = 'FDM printer'")).id;
@@ -180,6 +184,7 @@ async function seed() {
 		poId,
 		done,
 		open,
+		chosen,
 		priced,
 		assembly: await assemblyId("WIDGET"),
 		lampAssembly: await assemblyId("LAMP-DESK"),
@@ -220,6 +225,7 @@ function pages(s: Awaited<ReturnType<typeof seed>>): string[] {
 		`/builds/new?part=${s.widget}`,
 		`/builds/${s.done}`,
 		`/builds/${s.open}`,
+		`/builds/${s.chosen}`,
 		"/purchasing",
 		"/purchasing/po",
 		`/purchasing/po/${s.poId}`,
@@ -253,6 +259,7 @@ function pages(s: Awaited<ReturnType<typeof seed>>): string[] {
 		// Closed to these roles: refused without leaking anything.
 		"/margins",
 		"/margins?cost=actual",
+		"/margins?detail=variants",
 		"/margins?format=csv",
 		`/margins/assemblies/${s.lampAssembly}`,
 		"/stock/valuation",
@@ -342,9 +349,16 @@ describe("cost visibility", () => {
 		const csv = await (await request("/margins?format=csv", {}, NOT_ADMIN)).text();
 		expect(csv.split("\n")[0]).toContain("planned_cost,planned_cost_min,planned_cost_max,");
 		expect(csv).toContain("313.37");
+		// The composition of a build: a sub-row on Margins and its planned cost on its page (D227), for those who see costs.
+		const margins = await (await request("/margins", {}, NOT_ADMIN)).text();
+		expect(margins).toContain(`href="/builds/${s.chosen}"`);
+		expect(margins).toContain("313.37");
+		expect(await (await request(`/builds/${s.chosen}`, {}, NOT_ADMIN)).text()).toContain("313.37");
+		expect(csv).toContain("WIDGET-ALT");
 		await setRole("operator");
 		const hidden = await (await request(`/assemblies/${s.assembly}`, {}, NOT_ADMIN)).text();
 		expect(hidden).not.toContain("depending on the components chosen");
+		expect(await (await request(`/builds/${s.chosen}`, {}, NOT_ADMIN)).text()).not.toContain("Planned unit cost");
 		await letLowerRolesSeeCosts();
 		// Allowed to see costs, an operator still gets no money column of a CSV they may not open.
 		expect((await request("/margins?format=csv", {}, NOT_ADMIN)).status).toBe(200);
